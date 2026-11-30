@@ -110,6 +110,7 @@ reason, and that is no longer a workaround.
 **Not covered, deliberately.** A lead-in REFUSES `events`, `drift`, `acquire`, `digitize(n_out=)` and
 every record-fraction knob (`td_frac`, `fc_frac`, `f0_frac`, `dfe(phase=)`), because a lead-in moves
 the record's origin and lengthens the record those fractions are fractions of -- see #55.
+*Since 0.49 (#109) `events` and `acquire` are accepted; the rest are still refused (#55, #110).*
 
 ### #53 `_op_lossy` and `_op_resonant` drop the `linear` and `guard` keywords
 
@@ -154,7 +155,15 @@ biggest remaining reason a record needs a lead-in at all.
 
 ### #55 The ops a lead-in refuses: shift the record's origin instead of rejecting
 
-**Status:** Open. Owner: whoever owns `compose.py` (`_LEAD_REJECT` / `_LEAD_RELATIVE`).
+**Status:** PARTLY DELIVERED in 0.49 (#109). `events` anchor on the window (positions, the mask
+and `EventList` are the record's own), and `acquire` resamples the window from the extended render
+and stores exactly it. `ac_couple(fc_frac=)` and the other fraction knobs still have absolute-unit
+equivalents, and the refusal names them. Still open: `drift`, `digitize(n_out=)` and `dfe(phase=)`.
+The `np.ptp` note below is resolved for `crosstalk` (refused under a lead-in, history in #110) and
+`open_drain` (window-ranged with `agc`, `store` and `digitize`). `impairments.drift(kind="dc")`
+remains. Owner: whoever owns `compose.py` (`_LEAD_REJECT` / `_LEAD_RELATIVE`).
+
+*The text below is the original framing.*
 
 `Signal(lead_in=...)` refuses five things rather than silently changing what they mean, and each is a
 real gap:
@@ -180,7 +189,14 @@ into those primitives is a `physics`/`impairments` change, not a composer one.
 
 ### #56 A dataset-wide lead-in policy, and whether it should be the default
 
-**Status:** Open. Owner: dataset/authoring layer.
+**Status:** DECIDED in 0.49 (#109). The default renders history for pattern carriers wherever it can
+be known and measured, and falls back silently elsewhere. The concern about advancing the pattern
+no longer applies: the guard holds the symbols that really preceded the window, so a record keeps
+the symbols it had without a lead-in. Pinned recipes are safe because a recipe without a `lead_in`
+key replays as switch-on. A dataset needs no `lead_in` argument now, and the naming hazard below is
+still real for anyone who passes one.
+
+*The text below is the original framing.*
 
 `lead_in` is off by default, because turning it on changes every rendered record and this kernel is
 pinned by SHA and diffed sample-for-sample downstream. But a record without one is a record that begins
@@ -1089,7 +1105,9 @@ Keep these statements synchronized with user-facing documentation:
 - A record rendered WITHOUT `Signal(lead_in=...)` begins on a quiescent line, so it carries a
   turn-on edge at its head, its last edge is missing (`sosfiltfilt` padding), and the
   frequency-domain stages outside `physics`/`sparam` still wrap 362 LSB of an 11-bit record onto it
-  (#52 delivers the lead-in, #54 is the stage that still wraps). `lead_in` is off by default (#56).
+  (#52 delivers the lead-in, #54 is the stage that still wraps). Since 0.49 the lead-in is on by
+  default for pattern carriers (#109); analog, CMOS, captured and explicit-symbol sources still open
+  on the held first sample unless `with_lead_in()` is asked for.
 - A record's PSD must be measured through a window. A window on a running link is not periodic, so
   a rectangular whole-record periodogram reads its own edge step, not the record's floor: +7.4 dB
   above `q**2/12` at n = 1 M, against +0.01 dB Hann-windowed (#52).

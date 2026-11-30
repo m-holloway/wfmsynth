@@ -68,8 +68,8 @@ Two rules follow. Both have caused real bugs:
 - **Emit only the arguments you were given.** The kernel's defaults are the authority. Restating a
   default in the recipe changes the content address of every record carrying that op on the day
   the default changes. `recipe()` writes `lead_in` only when the record has one (the default is
-  stored as the `"auto"` it resolved to, or not at all), for exactly this reason: a recipe without
-  the key means "no lead-in", as every recipe written before 0.49 does.
+  stored as `"running"` when it applies, and not at all where it falls back), for exactly this
+  reason: a recipe without the key means "no lead-in", as every recipe written before 0.49 does.
 - **A new op is not finished until both gates pass.** Neither may be allowed to default:
 
   | gate | where | what it demands |
@@ -80,6 +80,12 @@ Two rules follow. Both have caused real bugs:
   Also: give the op a stage kind in `OP_KIND`, draw randomness from `streams.role(f"<op>/{idx}")`,
   and if a knob is a *fraction of the record* list it in `_LEAD_RELATIVE` with the absolute-unit
   fix — a fraction is not a physical quantity, and a lead-in changes the record it is a fraction of.
+  Since 0.49 the lead-in is on by default for pattern carriers, so this classification decides
+  what most records render: an op whose phase counts from the record's start belongs in
+  `_LEAD_ANCHORED`, one that takes a statistic of the record in `_LEAD_WINDOW_RANGED`, and one
+  that renders a second signal on a per-record schedule in `_LEAD_SECOND_SIGNAL`. The two-guard
+  audit (`tests/test_running_record.py`) renders every knob-table row with two guard lengths and
+  fails on any op whose window moves.
 
 ---
 
