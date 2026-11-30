@@ -96,7 +96,17 @@ move, which examples and why.
 
 - Every op must appear in `_EXEC`, in `OP_KIND`, and in **exactly one** lead-in bucket
   (`_LEAD_LTI` / `_LEAD_SKIP` / `_LEAD_ANALYTIC` / `_LEAD_REJECT`). A gate fails if an op is
-  unclassified, so a new op cannot default into the safe-looking pile.
+  unclassified, so a new op cannot default into the safe-looking pile. Since 0.49 a lead-in is
+  rendered by DEFAULT for pattern carriers, so this matters for every record, not just opt-in ones:
+  - phase counted from the record's start (a modulation, a cadence): add it to `_LEAD_ANCHORED`
+    and read `p.get("_k0", 0)` as the window's first sample;
+  - a statistic of the record (a threshold, a gain, a range): add it to `_LEAD_WINDOW_RANGED` and
+    take the statistic over `x[win]`;
+  - a second signal on a per-record schedule: `_LEAD_SECOND_SIGNAL` (refused, see #110);
+  - a knob that is a fraction of the record: `_LEAD_RELATIVE`, with the absolute-unit fix.
+
+  `tests/test_running_record.py` renders every row of the knob table with two guard lengths and
+  fails if the window moves, so an op that is secretly sized by the record is caught there.
 - After adding or renaming a parameter, regenerate the accepted-key table:
 
   ```bash
