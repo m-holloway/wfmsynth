@@ -85,8 +85,10 @@ def test_a_corner_above_the_stored_nyquist_is_refused_where_it_is_written():
 
 def test_unchanged_rate_is_bit_identical_to_the_grid():
     g = ws.Grid(fs=64e9, baud=1e9, n=1 << 12)
-    s = Signal(seed=1, grid=g).carrier("nrz", n_ui=64).filter("butter", f_hz=2e9).delay(by=3e-11)
+    # switch-on on both sides: the reference is built by hand from a source with no history (#109)
+    s = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64).filter("butter", f_hz=2e9)
+         .delay(by=3e-11))
     from wfmsynth import stages as ST, joins as JN
-    x = Signal(seed=1, grid=g).carrier("nrz", n_ui=64).waveform()
+    x = Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64).waveform()
     want = JN.delay(ST.apply_filter(x, g.fs, "butter", f_hz=2e9, grid_baud=g.baud), 3e-11, g.fs)
     assert np.array_equal(s.waveform(), want)

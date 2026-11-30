@@ -67,8 +67,9 @@ Two rules follow. Both have caused real bugs:
 
 - **Emit only the arguments you were given.** The kernel's defaults are the authority. Restating a
   default in the recipe changes the content address of every record carrying that op on the day
-  the default changes. `recipe()` writes `lead_in` only when a lead-in is actually set, for exactly
-  this reason.
+  the default changes. `recipe()` writes `lead_in` only when the record has one (the default is
+  stored as the `"auto"` it resolved to, or not at all), for exactly this reason: a recipe without
+  the key means "no lead-in", as every recipe written before 0.49 does.
 - **A new op is not finished until both gates pass.** Neither may be allowed to default:
 
   | gate | where | what it demands |

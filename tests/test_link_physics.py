@@ -322,8 +322,9 @@ def test_the_agc_is_what_makes_a_stated_full_scale_downstream_mean_anything():
             bad = float(np.mean(decisions(drive, with_agc) != ref))
             # re-measured after the edge shaper was corrected; the shape of the claim is
             # unchanged -- without AGC most decisions move, with it none do. 0.857841 became
-            # 0.855398 at 10x when the channel started holding the first sample (#100)
-            want = {(False, 10.0): 0.855398, (False, 0.1): 0.338544}.get((with_agc, drive), 0.0)
+            # 0.855398 at 10x when the channel started holding the first sample (#100), and
+            # 0.857841 when the record got its history (#109): the head no longer differs
+            want = {(False, 10.0): 0.857841, (False, 0.1): 0.338544}.get((with_agc, drive), 0.0)
             assert bad == pytest.approx(want, abs=5e-4), (
                 f"{'AGC' if with_agc else 'no-AGC'} chain, drive {drive}x: {bad:.4%} "
                 f"disagreement, expected {want:.4%}")
@@ -493,9 +494,9 @@ def test_zero_dcd_is_the_interpolators_identity():
     y = _EXEC["dcd"](x, {"op": "dcd", "ps": 0.0}, Streams(0), g, 0)
     assert float(np.max(np.abs(y - x))) == 0.0
     hi, lo = _ui_widths(y)
-    # the pattern's own asymmetry, an order of magnitude smaller than it was because the edge
-    # shaper now delivers the rise time it is asked for
-    assert abs(hi - lo) * 1e12 == pytest.approx(8.67e-7, rel=0.05)
+    # the pattern's own asymmetry: 8.67e-7 ps until 0.49, and that residue was the record
+    # switching on at its head. A record with history has none to speak of (1.2e-12 ps, #109).
+    assert abs(hi - lo) * 1e12 < 1e-9
 
 
 # ---------------------------------------------------------------- THE GATE OBSERVED FAILING
@@ -556,27 +557,39 @@ def test_a_block_agc_ranges_to_the_delivered_window_and_not_to_the_guard():
     and every stated full scale downstream — `dfe(scale=)`, `levels=` — is then wrong by that
     factor with nothing said.
 
-    MEASURED on a 2048 UI record through `ac_couple(fc_hz=0.2e9)` with a 4096-sample guard: the
-    extended render peaks at 1.7817 (the turn-on's baseline-wander transient, in the guard)
-    while the delivered window peaks at 1.2256. So a guard-ranged AGC asked for a peak of 1.0
-    delivers 0.6879 — 3.249 dB below its own stated full scale."""
+    Since 0.49 the guard opens at the pattern's DC level (#109), which removes most of the
+    turn-on this case was built on: the guard now peaks where the window does. The rule still
+    matters whenever the guard holds a transient, so this test PUTS one there -- the guard is
+    opened at a rail, as every guard was before 0.49 -- and checks the AGC ignores it.
+
+    MEASURED on a 2048 UI record through `ac_couple(fc_hz=0.2e9)` with a 4096-sample guard
+    opened at a rail: the extended render peaks at 1.8928 (the turn-on's baseline-wander
+    transient, in the guard) while the delivered window peaks at 1.2332. So a guard-ranged AGC
+    asked for a peak of 1.0 delivers 0.6515 -- 3.721 dB below its own stated full scale."""
     import warnings
     import wfmsynth.compose as C
     g = _grid(2048)
+    import dataclasses
+    real_resolve = C.Signal._lead_resolve
+
+    def at_a_rail(self):                       # the guard as it was before 0.49: no DC stretch
+        plan, why = real_resolve(self)
+        return (None if plan is None else dataclasses.replace(plan, pad=0)), why
 
     def chain():
         return (Signal(seed=3, grid=g, lead_in=4096, lead_out=4096)
                 .carrier("nrz", n_ui=2048, tr_frac=0.35, causal=True)
                 .ac_couple(fc_hz=0.2e9).agc(target=1.0, metric="peak"))
 
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), pytest.MonkeyPatch.context() as mp:
         warnings.simplefilter("ignore")
+        mp.setattr(C.Signal, "_lead_resolve", at_a_rail)
         no_agc = (Signal(seed=3, grid=g, lead_in=4096, lead_out=4096)
                   .carrier("nrz", n_ui=2048, tr_frac=0.35, causal=True)
                   .ac_couple(fc_hz=0.2e9))
         ext, plan = no_agc.rendered_lead()
         ext = np.asarray(ext, float)
-        assert float(np.max(np.abs(ext))) == pytest.approx(1.7784, abs=2e-3)
+        assert float(np.max(np.abs(ext))) == pytest.approx(1.8928, abs=2e-3)
         assert float(np.max(np.abs(ext[plan.window]))) == pytest.approx(1.2332, abs=2e-3)
 
         assert "agc" in C._LEAD_WINDOW_RANGED
@@ -589,8 +602,8 @@ def test_a_block_agc_ranges_to_the_delivered_window_and_not_to_the_guard():
             bad = float(np.max(np.abs(chain().waveform())))
         finally:
             C._EXEC["agc"] = orig
-    assert bad == pytest.approx(0.6934, abs=2e-3), f"{bad:.6f}"
-    assert 20 * np.log10(bad) == pytest.approx(-3.180, abs=0.02)
+    assert bad == pytest.approx(0.6515, abs=2e-3), f"{bad:.6f}"
+    assert 20 * np.log10(bad) == pytest.approx(-3.721, abs=0.02)
     with pytest.raises(AssertionError):
         assert bad == pytest.approx(1.0, rel=1e-12)
 

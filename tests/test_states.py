@@ -398,7 +398,8 @@ def test_a_switch_selector_is_an_activity_schedule():
     busy = Signal().carrier("states", dwell=[20e-6, 60e-6], tr_s=200e-9)
     sig = Signal(seed=2, grid=G).switch(select=busy, inputs=[idle, data])
     x, ev = sig.realize()
-    payload = Signal(seed=2, grid=G).carrier("nrz", n_ui=2048, seed=3).waveform()
+    # a `switch` input is a sub-chain, rendered without history (#110): so is its reference
+    payload = Signal(seed=2, grid=G, lead_in=0).carrier("nrz", n_ui=2048, seed=3).waveform()
     iv = S.intervals(ev, at="switch/0/select")
     t = np.arange(G.n) / G.fs
     wrong = 0

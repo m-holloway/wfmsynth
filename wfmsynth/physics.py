@@ -1067,7 +1067,7 @@ def tx_ffe(x, taps, spb, pre=1):
     return y
 
 
-def supply_coupling(x, grid, f_ripple_hz=1e6, am_depth=0.0, psij_ps=0.0, supply=None):
+def supply_coupling(x, grid, f_ripple_hz=1e6, am_depth=0.0, psij_ps=0.0, supply=None, k0=0):
     """Couple a power-supply / PDN rail onto the signal as BOTH amplitude modulation and
     power-supply-induced jitter (PSIJ), from the SAME supply waveform — so the two artifacts
     are correlated and a downstream tool can attribute them to the rail.
@@ -1083,7 +1083,7 @@ def supply_coupling(x, grid, f_ripple_hz=1e6, am_depth=0.0, psij_ps=0.0, supply=
     x = np.asarray(x, float)
     n = len(x)
     if supply is None:
-        s = np.sin(2 * np.pi * f_ripple_hz * (np.arange(n) / grid.fs))
+        s = np.sin(2 * np.pi * f_ripple_hz * ((np.arange(n) - int(k0)) / grid.fs))   # k0: lead-in
     else:
         s = np.asarray(supply, float)
     y = x * (1.0 + am_depth * s)                              # amplitude modulation
@@ -1759,6 +1759,9 @@ class Jitter:
     pj: float = 0.0
     f_pj: float = 5.0
     dcd: float = 0.0
+    # the UI the periodic term's phase is counted from: a lead-in renders `ui0` UI of history
+    # ahead of the record, and the record's own phase starts after them
+    ui0: float = 0.0
 
     @classmethod
     def at(cls, grid, rj_s=0.0, pj_s=0.0, f_pj_hz=5e6, dcd_s=0.0):
@@ -1779,7 +1782,7 @@ def _edge_disp(levels_per_ui, jitter, rng):
         disp += w / (w.std() + 1e-9) * jitter.rj
     if jitter.pj > 0:
         k = np.arange(1, ne + 1)
-        disp += jitter.pj * np.sin(2 * np.pi * jitter.f_pj * k / n_ui)        # Pj phase at each edge time
+        disp += jitter.pj * np.sin(2 * np.pi * jitter.f_pj * (k - jitter.ui0) / n_ui)   # Pj phase at each edge
     if jitter.dcd != 0:
         disp += (jitter.dcd / 2.0) * np.sign(np.diff(levels_per_ui))          # rising +, falling -
     return disp

@@ -87,7 +87,9 @@ def _link(seed=7):
 def _by_hand(seed=7, upto=7):
     """The same link from `wfmsynth.optical`'s functions, with no composer and no domain."""
     st = Streams(seed)
-    x = drive(seed).waveform()
+    # an optical chain renders without history by default (its guard cannot be measured on a
+    # real probe), so its drive, rendered on its own here, is the switch-on record too (#109)
+    x = drive(seed).with_lead_in(0).waveform()
     x = OPT.modulate_field(x, kind="mzm", er_db=10, alpha=0.3, linewidth_hz=1e6, grid=G,
                            rng=st.role("linewidth/1"))
     x = OPT.fiber(x, length_km=10.0, gamma_per_w_km=1.3, grid=G)

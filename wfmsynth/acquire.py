@@ -72,10 +72,16 @@ def record_decimation(x, mode="sample", depth=None):
     raise ValueError(f"unknown decimation mode {mode!r} (use 'sample', 'peak_hold' or 'average')")
 
 
-def acquire_record(x_sim, grid_sim, profile, rng=None):
+def acquire_record(x_sim, grid_sim, profile, rng=None, t0_samples=0):
     """Run the acquisition chain on a simulated waveform and return a dict of taps:
     ``{'simulated', 'conditioned', 'digitized', 'stored', 'info'}``. ``grid_sim`` is the fine
-    simulation grid; ``profile`` an AcquisitionProfile."""
+    simulation grid; ``profile`` an AcquisitionProfile.
+
+    `t0_samples` is where the stored record's first sample falls in `x_sim`, in simulation
+    samples. It is how a record rendered with history ahead of it is acquired: the front end
+    runs over the history as well, so it is already settled when the stored record opens, and
+    the sample clock starts `t0_samples` in. The `simulated` and `conditioned` taps are then the
+    whole of `x_sim`, history included."""
     rng = rng or np.random.default_rng()
     sim = np.asarray(x_sim, float)
 
@@ -94,7 +100,7 @@ def acquire_record(x_sim, grid_sim, profile, rng=None):
     # content: 1.52 % at 4 samples/UI, 0.30 % at 10, 0.024 % at 32. On a link graded on a 6 mV eye
     # out of 800 mV -- 0.75 % -- the coarse case is twice the quantity being measured.
     # `instrument.sample_clock` already resamples this way; this path did not.
-    src = t_acq * grid_sim.fs                      # acquisition instants, in simulation samples
+    src = float(t0_samples) + t_acq * grid_sim.fs  # acquisition instants, in simulation samples
     y = INST.resample_at(np.asarray(conditioned, float), src)
 
     g_acq = profile.grid

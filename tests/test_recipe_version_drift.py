@@ -106,7 +106,9 @@ def test_the_table_is_well_formed():
     for changed_in, op, what in C.NUMERIC_CHANGES:
         assert C._version_tuple(changed_in) is not None, changed_in
         # `carrier/<kind>` names one kind of carrier, wherever in the recipe it sits
-        assert op.split("/")[0] in C._EXEC, f"{op!r} is not an executable op"
+        # -- or a recipe-level key (`lead_in`), which `from_recipe` passes in by name
+        assert op.split("/")[0] in C._EXEC or op in ("lead_in",), \
+            f"{op!r} is not an executable op"
         if "/" in op:
             assert op.split("/")[1], op          # `carrier/<kind>` or `<op>/<kind>`
         assert len(what) > 40 and what.strip().endswith("."), f"{op}: explain what changed"

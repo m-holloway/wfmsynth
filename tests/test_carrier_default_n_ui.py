@@ -42,7 +42,10 @@ def test_the_default_output_is_not_changed():
     x, msgs = _caught(lambda: Signal(seed=1, grid=G).carrier("nrz").waveform())
     y, none = _caught(lambda: Signal(seed=1, grid=G).carrier("nrz", n_ui=32).waveform())
     assert msgs and not none
-    assert np.array_equal(x, y) and np.array_equal(x, P.nrz(n_ui=32, n=G.n))
+    assert np.array_equal(x, y)
+    # the kernel is the switch-on record; the default renders history ahead of it (#109)
+    on = Signal(seed=1, grid=G).carrier("nrz", n_ui=32).with_lead_in(0).waveform()
+    assert np.array_equal(on, P.nrz(n_ui=32, n=G.n))
 
 
 @pytest.mark.parametrize("build", [

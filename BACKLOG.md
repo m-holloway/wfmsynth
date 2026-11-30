@@ -25,7 +25,10 @@ Priority order is: measured fidelity, ground-truth correctness, consolidation, t
 
 **Status:** DELIVERED in `compose.py` as `Signal(lead_in=...)` / `.with_lead_in()`, default OFF
 (off is byte-identical: 7 of 7 sampled chains, waveform and recipe hash). See the closing
-notes at the end of this item for what it did and did not fix.
+notes at the end of this item for what it did and did not fix. **ON BY DEFAULT from 0.49 (#109)**,
+with `acquire` and `events` supported, true symbol history, a guard that opens at the pattern's
+DC level, and a tail guard only as long as the chain reaches forward; the measurements below
+describe the opt-in form it grew from.
 
 U-16 made every frequency-domain stage a LINEAR convolution: the response to the record's last
 samples no longer wraps onto its first. That is the correct convolution, and it has a

@@ -63,7 +63,8 @@ def test_a_shared_stage_and_a_shared_signal_put_their_defects_on_the_channel():
     rec = ws.Channels({"staged": Signal().carrier("nrz", **CLOCK).use("hit"),
                        "same": Signal().use("src")},
                       shared={"hit": hit, "src": src}, seed=1, grid=G)
-    clean = Signal(seed=1, grid=G).carrier("nrz", **CLOCK).waveform()
+    # a chain inside `Channels` renders without history (#110); so does the clean reference
+    clean = Signal(seed=1, grid=G).carrier("nrz", **CLOCK).with_lead_in(0).waveform()
     x, ev = rec.realize()
     for name in ("staged", "same"):
         d = differs(x[name], clean)

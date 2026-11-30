@@ -215,3 +215,16 @@ A segmented acquisition (0.47) added this one.
     `offset - amp` and go to `offset + amp` (an excursion of `2*amp`), as `sine` and `square`
     do. "Rest at 0, dip to -1.3" is `amp=-0.65, offset=-0.65`, not `amp=-1.3`; say it as
     `carrier("pulse", **ws.physics.levels(0.0, -1.3), ...)`.
+49. **A record opens on a running link only where its history can be rendered.** By default (0.49)
+    a record from a pattern carrier (`nrz`, `pam4`, `pam<N>`) is a window on a link that was
+    already running, with the same symbols, events, stored samples and window noise it would
+    otherwise have. Elsewhere it still opens as the link SWITCHING ON at sample 0, and a stage
+    with memory answers that: 491 mV on the first pattern repeat of a 0.8 V link through 12 dB.
+    That is an analog, CMOS or captured source, an explicit `symbols`/`coded` stream, an
+    `iq`/`ofdm` burst or optical field, a chain in `ws.Channels`/`ws.Segments`, and a chain
+    holding a sub-chain, a second-signal op (`crosstalk`, `hybrid_echo`, `multipair`, `pass_fet`,
+    a second `open_drain` sink) or an op placed at an absolute time or sized per record
+    (`reflect()` without `td_ps=`, `trigger`, `net`). Adding one of those to a chain turns its
+    history OFF. `lead_plan()` is None there; `with_lead_in()` raises the reason;
+    `with_lead_in(0)` asks for the switch-on. Replaying by hand, pass
+    `lead_in=recipe.get("lead_in", 0)`: a recipe without the key means no history.

@@ -122,7 +122,9 @@ def test_the_acquisition_resample_is_bandlimited():
     def chain():
         # a fresh chain each time: the builder appends to itself and returns self, so reusing one
         # Signal would put the acquire op on the record it is being compared against
-        return ws.Signal(seed=3, grid=grid).carrier(
+        # switch-on: the reference resamples the delivered record by hand, which has no history
+        # beyond its first sample to read, while an acquisition with history reads the guard (#109)
+        return ws.Signal(seed=3, grid=grid, lead_in=0).carrier(
             "nrz", pattern="prbs13", n_ui=n_ui, tr_frac=0.35, causal=True, seed=5)
 
     got = np.asarray(chain().acquire(prof).waveform(), float)

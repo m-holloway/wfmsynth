@@ -90,7 +90,7 @@ Stated here rather than discovered later. `BACKLOG.md` carries the full list wit
 
 - **`probe_loading(causal=True)` applies its pole circularly**, so the response to the record's
   tail lands on its head — confined to about five time constants (22.5 ps at R=50, C=0.45 pF) at
-  the record's *head*, which `Signal.lead_in` renders and discards. Making it linear was
+  the record's *head*, which the default lead-in (`Signal.with_lead_in`) renders and discards. Making it linear was
   implemented, measured and reverted: it costs 0.05 dB and 1.4° across the *whole* record,
   because an analog pole does not vanish at Nyquist and its sampled impulse response has a 1/k
   tail. BACKLOG #58.

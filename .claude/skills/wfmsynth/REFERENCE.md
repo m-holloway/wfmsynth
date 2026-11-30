@@ -84,6 +84,49 @@ Keep the front end below the sampler's Nyquist. A declared analog bandwidth abov
 is not an instrument, and content above Nyquist folds into the record. The library does not
 enforce this — it clamps the filter corner and carries on — so check it yourself.
 
+## A record is a window on a running link
+
+By default (0.49) a record is a window on a signal that was already running: the chain is rendered
+with a measured stretch of the same signal's HISTORY ahead of it, and only the window comes back.
+Before, every stage with memory answered a turn-on at sample 0 -- on a chain like the one above
+(PRBS7, 16 repeats, stored at 80 GSa/s), the first pattern repeat was 491 mV off the later ones on
+a 0.8 V swing. Now it is 0.016 mV. The glitch above is still stored at sample 16,384. Nothing to
+call:
+
+```python
+x = sig.waveform()                   # already a window on a running link
+plan = sig.lead_plan()               # what was rendered, or None where the default does not apply
+print(plan.summary())                # lead 37250 + record 128000 + tail 250 ... true symbol history
+```
+
+What does not change: the window holds exactly the symbols the record holds without history
+(`ground_truth()` and a count against `ws.physics.carrier_symbols` are unchanged), events land
+on the same samples, `acquire()` stores exactly the window, and white per-sample noise in the
+window is the same draw -- so a contrast that changes the channel does not re-roll the noise.
+SSC, ripple, periodic jitter and a burst's cadence keep their phase from the window's first
+sample. What does change: the samples near the head, which is the point, and per-edge carrier
+jitter, which is drawn over the longer render.
+
+```python
+power_on = sig.copy().with_lead_in(0)       # the link SWITCHING ON at sample 0, as before 0.49
+strict = sig.copy().with_lead_in()          # require history: raises, naming why, if it cannot
+```
+
+The default renders only history it KNOWS on a chain whose guard it can MEASURE: a pattern
+carrier (`nrz`, `pam4`, `pam<N>`) whose preceding symbols are recoverable, on a chain that stays
+real. Everywhere else the record renders exactly as before and `lead_plan()` is None: an analog,
+CMOS or captured source; an explicit `symbols`/`coded` stream (its history is yours); an
+`iq`/`ofdm` burst or an optical field; a chain inside `ws.Channels` or `ws.Segments`; a chain
+holding a sub-chain or an op that renders a second signal per record (`crosstalk`,
+`crosstalk_matrix`, `hybrid_echo`, `multipair`, `pass_fet`, `open_drain` with a second sink --
+GitHub #110); and an op placed at an absolute time or sized as a fraction of the record
+(`reflect()` without `td_ps=`, `trigger`, `net`, ...). `with_lead_in()` names the reason.
+
+A recipe stores what was resolved (`"lead_in": "running"`, or nothing), so a recipe without the
+key means "no history" -- which is what every recipe written before 0.49 means, and why those
+replay byte for byte. Replay with `Signal.from_recipe`; a Signal built by hand and given a
+recipe's ops takes the default instead, so pass `lead_in=recipe.get("lead_in", 0)` there.
+
 ## Sizing
 
 ```python
@@ -506,8 +549,8 @@ A sub-chain must land on the record's own grid as a real waveform, or it is refu
 resampled. Parameters that take one: `crosstalk(aggressor=)`,
 `crosstalk_matrix(couplings=[...], aggressors=[...])`, `modulate(message=)`,
 `open_drain(second=)`, `hybrid_echo(own=)`, `pass_fet(gate=)`, `trigger(on=)`, a `net` driver's
-`source`, `combine`, `by=`, `sequence` segments and `switch` inputs. A record with a lead-in
-cannot hold one.
+`source`, `combine`, `by=`, `sequence` segments and `switch` inputs. A record with an
+explicit lead-in cannot hold one, and one that holds one renders without history by default.
 
 ### combine, and a parameter driven by a signal
 

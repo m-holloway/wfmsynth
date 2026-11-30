@@ -97,7 +97,13 @@ TRANSFORM_BYPASS = [
 
 @pytest.mark.parametrize("op,kw", EXACT_BYPASS, ids=lambda v: v if isinstance(v, str) else "")
 def test_a_bypassed_stage_is_bit_identical_to_its_absence(op, kw):
-    absent, bypassed = _base().waveform(), _with(op, **kw)
+    # Under the SAME history. An op that cannot yet be rendered with history (#110: `crosstalk`,
+    # `sample_clock`) turns the default running-link history off for its chain -- a real cliff,
+    # stated in TRAPS.md -- so its absence is compared as the switch-on record it then is (#109).
+    s = _base()
+    getattr(s, op)(**kw)
+    absent = _base() if s.lead_plan() is not None else _base().with_lead_in(0)
+    absent, bypassed = absent.waveform(), s.waveform()
     assert np.array_equal(absent, bypassed), (
         f"{op}{kw} at identity moved {int(np.count_nonzero(absent != bypassed))} samples, "
         f"max {np.abs(absent - bypassed).max():.3e}")

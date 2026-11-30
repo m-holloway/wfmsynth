@@ -96,10 +96,15 @@ def test_a_real_records_grid_recipe_and_digest_are_what_they_were():
     last bits follow the host's LAPACK)."""
     g = Grid(fs=64e9, baud=16e9, n=4096)
 
-    def chain(grid):
-        return (Signal(seed=3, grid=grid).carrier("nrz", n_ui=1024, pattern="prbs7")
+    def chain(grid, lead_in=0):
+        # the switch-on record keeps the pre-0.49 recipe byte for byte; the default adds exactly
+        # one key, `"lead_in": "running"`, and nothing else (#109) -- asserted below
+        return (Signal(seed=3, grid=grid, lead_in=lead_in).carrier("nrz", n_ui=1024, pattern="prbs7")
                 .lossy(loss_db=6.0, loss_at_ghz=8.0).rx_noise(rms=0.01))
 
+    running = chain(g, lead_in=ws.compose.RUNNING).recipe()
+    assert running.pop("lead_in") == "running"
+    assert running == chain(g).recipe()
     sig = chain(g)
     r = sig.recipe()
     assert r["grid"] == {"fs": 64e9, "baud": 16e9, "n": 4096, "v_full": 1.0}
