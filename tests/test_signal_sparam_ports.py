@@ -24,13 +24,15 @@ def _four_port_file(tmp_path, pairing="13_24", name="pair.s4p"):
     return path
 
 
+# The reference applies the channel by hand to a source rendered on its own, with no history to
+# give it, so both sides are the switch-on record (#109): the subject here is the port pairing.
 def test_signal_sparam_string_pairing_reaches_touchstone_channel(tmp_path):
     path = _four_port_file(tmp_path)
     g = Grid(fs=80e9, n=2048)
-    x = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    x = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
          .sparam(path=path, ports="13_24")).waveform()
     direct = SP.touchstone_channel(
-        (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)).waveform(),
+        (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)).waveform(),
         path, grid=g, ports="13_24")
     assert np.array_equal(x, direct)
 
@@ -38,10 +40,10 @@ def test_signal_sparam_string_pairing_reaches_touchstone_channel(tmp_path):
 def test_signal_sparam_tuple_of_tuples_pairing_reaches_touchstone_channel(tmp_path):
     path = _four_port_file(tmp_path)
     g = Grid(fs=80e9, n=2048)
-    x = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    x = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
          .sparam(path=path, ports=((1, 3), (2, 4)))).waveform()
     direct = SP.touchstone_channel(
-        (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)).waveform(),
+        (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)).waveform(),
         path, grid=g, ports=((1, 3), (2, 4)))
     assert np.array_equal(x, direct)
 
@@ -51,7 +53,7 @@ def test_signal_sparam_default_ports_still_works(tmp_path):
     the fix must not disturb the ordinary case, only the pairing forms it was breaking."""
     path = _four_port_file(tmp_path, pairing="12_34", name="se.s4p")
     g = Grid(fs=80e9, n=2048)
-    sig = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    sig = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
            .sparam(path=path, ports=(3, 1), mode="se"))
     x = sig.waveform()
     x2 = Signal.from_recipe(sig.recipe()).waveform()

@@ -348,12 +348,12 @@ def test_the_rate_limit_is_the_one_stated():
 
 
 def test_a_constant_delay_takes_its_history_from_a_lead_in():
-    """Without a lead-in the line holds the record's first sample; with one, the head of the
+    """Without history the line holds the record's first sample; with it, the head of the
     record is the delayed guard -- the delay is classified LTI and sizes the guard."""
     g = Grid(fs=64e9, baud=1e9, n=1 << 12)
     k = 640                                               # 10 UI
     mk = lambda **kw: Signal(seed=1, grid=g, **kw).carrier("nrz", n_ui=64)  # noqa: E731
-    plain = mk().delay(by=k / g.fs).waveform()
+    plain = mk(lead_in=0).delay(by=k / g.fs).waveform()       # the switch-on record
     assert np.all(plain[:k] == plain[0])
     y = mk(lead_in=1024).delay(by=k / g.fs).waveform()
     ref = mk(lead_in=1024).waveform()                      # the same guard, so the same bits

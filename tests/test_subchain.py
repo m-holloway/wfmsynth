@@ -45,7 +45,9 @@ def _quiet():
 
 
 def victim(seed=1):
-    return Signal(seed=seed, grid=G).carrier("nrz", n_ui=N_UI, jitter=J)
+    # The switch-on record. A record holding a sub-chain renders without history (#110), and the
+    # hand-built references here are composed from parts, so both sides are switch-on (#109).
+    return Signal(seed=seed, grid=G, lead_in=0).carrier("nrz", n_ui=N_UI, jitter=J)
 
 
 def lane():
@@ -422,8 +424,11 @@ def test_a_lead_in_refuses_a_record_that_holds_a_sub_chain():
            .crosstalk(aggressor=lane()))
     with pytest.raises(ValueError, match="lead_in: the sub-chain at 'crosstalk/1/aggressor'"):
         sig.waveform()
-    # the shorthand a lead-in always accepted is untouched
-    Signal(seed=1, grid=G, lead_in=64).carrier("nrz", n_ui=N_UI).crosstalk().waveform()
+    # The shorthand aggressor used to be accepted, and was silently re-timed: it is rendered on
+    # the record's grid with its symbols stated per record, so a guard changed its rate (0.08 of
+    # span between a 4- and an 8-period guard). It is refused now, with the reason (#110).
+    with pytest.raises(ValueError, match="aggressor is rendered on the record's grid"):
+        Signal(seed=1, grid=G, lead_in=64).carrier("nrz", n_ui=N_UI).crosstalk().waveform()
 
 
 # ------------------------------------------------------------------ the seam for a new op

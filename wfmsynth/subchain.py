@@ -122,7 +122,7 @@ def is_subchain(v):
 # ------------------------------------------------------------------ on the way into a recipe
 def _signal_ops(sig, parent, who):
     """A `Signal` used as a sub-chain -> its op list, refusing what the op list cannot carry."""
-    if sig.lead_in or sig.lead_out is not None:
+    if sig._lead_explicit():
         raise ValueError(
             f"{who} is a Signal with a lead-in, which belongs to a whole record and not to an "
             f"op list. Pass {{'from': that_signal.recipe()}} to embed it as its own record, "
@@ -238,6 +238,7 @@ def _chain(spec, streams, grid, at, who):
             f"re-render that record on this grid (same fs and n; its baud may differ), or "
             f"resample it yourself and bring it in with `capture`.")
     sub = Signal.from_recipe(r)
+    sub._record = True       # a whole RECORD, rendered as it was: with the history it recorded
     own = Streams(sub.seed, _overrides(streams, at + "/"))
     own.asked = _Asked(streams, at + "/")           # so the record knows what was asked here
     top, pre = streams, at + "/"
@@ -617,6 +618,6 @@ def tree(sig):
     argument `subchain()` takes. A chain that does not start as a voltage says so
     (`domain=iq`), and the op that moves the record to another domain ends `-> <domain>`."""
     head = f"Signal  seed={sig.seed}  " + _grid_words(sig.grid) + _starts(sig)
-    if sig.lead_in:
+    if sig._lead_explicit():
         head += f"  lead_in={sig.lead_in!r}"
     return "\n".join([head] + _tree(sig, "", "  "))

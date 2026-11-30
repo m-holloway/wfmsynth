@@ -67,15 +67,18 @@ def test_the_seed_still_determines_the_whole_dataset():
 
 def test_peak_memory_is_close_to_the_array_rather_than_a_multiple_of_it():
     """The reason for the change. Peak allocation is a deterministic function of the code, so
-    this is a real bound and not a noisy one -- but the bar is set well clear of the measured
-    1.2x so that it gates a regression to the 3x form without being brittle."""
-    n = 24
+    this is a real bound and not a noisy one. One record's working set is a FIXED cost on top of
+    the array, so the dataset is sized for it to amortise -- at 24 records (1.6 MB) that fixed
+    cost alone read 1.84x, and a running-link render (#109, 1.3x longer) tipped it past 2x
+    without the per-record cost growing at all. MEASURED at 96 records: 1.23x switch-on, 1.29x
+    with history. The bar gates a regression to the 3x collected form with room to spare."""
+    n = 96
     tracemalloc.start()
     X, _ = ws.dataset(_build, n)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     array_bytes = X.nbytes
-    assert peak < 2.0 * array_bytes, (
+    assert peak < 1.6 * array_bytes, (
         f"peak {peak/1e6:.1f} MB against a {array_bytes/1e6:.1f} MB array "
         f"= {peak/array_bytes:.2f}x; the collected form was 3.0x")
 

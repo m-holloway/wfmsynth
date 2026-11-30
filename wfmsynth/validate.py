@@ -3,6 +3,7 @@ validate_physics.py — HARD checks that each physics primitive does what it cla
 Run before trusting the generator. Prints PASS/FAIL per property; exits nonzero on
 any failure. This is the "don't fool yourself" gate for the data engine.
 """
+import dataclasses
 import sys
 import warnings
 
@@ -2028,11 +2029,12 @@ _lplan = _lsig.lead_plan()
 _lwith = _lsig.waveform()
 # The record WITHOUT a lead-in used to open on a turn-on edge that the circular brickwall then rang
 # on (the negative controls below). The channel now holds its first sample (#100), so that edge is
-# gone from the default; `physics.zero_edges()` renders the zero-padded form, which still has it,
-# and it is the control that shows the lead-in doing the work it was built for.
-_lwout_held = _lfull().scope(bw_hz=32e9, kind="brickwall").waveform()
+# gone from the switch-on record; `physics.zero_edges()` renders the zero-padded form, which still
+# has it, and it is the control that shows the lead-in doing the work it was built for. (Since
+# 0.49 the DEFAULT has a lead-in, #109, so the controls ask for none: lead_in=0.)
+_lwout_held = _lfull(lead_in=0).scope(bw_hz=32e9, kind="brickwall").waveform()
 with P.zero_edges():
-    _lwout = _lfull().scope(bw_hz=32e9, kind="brickwall").waveform()
+    _lwout = _lfull(lead_in=0).scope(bw_hz=32e9, kind="brickwall").waveform()
 _lpk = (np.abs(_lwout).max() / np.abs(_lwout[1024:-1024]).max() - 1) * 100
 _lpk_held = (np.abs(_lwout_held).max() / np.abs(_lwout_held[1024:-1024]).max() - 1) * 100
 check("a lead-in removes the ringing the STILL-CIRCULAR brickwall puts on the record's edges",
@@ -2060,7 +2062,15 @@ check("  ... and the same recipe, zero-padded and WITHOUT a lead-in, is outside 
 # ringing lives; a `store` ranged to it would spend the record's codes on samples nobody receives,
 # which is the same defect wearing a different hat. `rendered_lead()` hands over the whole render so
 # this can be checked on the artifact rather than on the intention.
-_lxe, _lpl = _lfull(lead_in=True).scope(bw_hz=32e9, kind="brickwall").rendered_lead()
+# Since 0.49 the guard opens and closes at the pattern's DC level (#109), and since 0.48 every stage
+# holds its first sample (#100), so the guard of a default render barely rings (1.0177 against the
+# window's 1.0143). The rule still matters whenever the guard holds something the window does not,
+# so this renders the guard with the zero-padded turn-on (`physics.zero_edges()`, no DC stretch:
+# `LeadPlan.pad=0`), which puts the ringing back in the guard where the check can see it.
+_lsig_r = _lfull(lead_in=True).scope(bw_hz=32e9, kind="brickwall")
+_lpl = dataclasses.replace(_lsig_r.lead_plan(), pad=0)
+with P.zero_edges():
+    _lxe = _lsig_r._run(None, _extended=True, _plan=_lpl)
 _lwin_codes = len(np.unique(INST.store_record(_lxe[_lpl.window], bits=11,
                                              rng=np.random.default_rng(5))))
 _lgrd_codes = len(np.unique(INST.store_record(_lxe, bits=11,
@@ -2120,17 +2130,30 @@ for _lname, _lmk in (("reflect(td_frac=)", lambda: _lsrc(_LN, _LSYM, lead_in=Tru
                       .ac_couple(fc_frac=1e-4)),
                      ("digitize(n_out=)", lambda: _lsrc(_LN, _LSYM, lead_in=True)
                       .digitize(n_out=_LN // 2)),
-                     ("acquire", lambda: _lsrc(_LN, _LSYM, lead_in=True)
-                      .acquire(dict(sample_rate_hz=1e9, record_length=1024))),
-                     ("events", lambda: _lsrc(_LN, _LSYM, lead_in=True).events("runt", count=2))):
+                     # a delay that is a fraction of the record by DEFAULT, not only when stated
+                     ("reflect() default td_frac", lambda: _lsrc(_LN, _LSYM, lead_in=True)
+                      .reflect(gamma_l=0.2)),
+                     # a second signal rendered on the record's grid per record (#110)
+                     ("crosstalk()", lambda: _lsrc(_LN, _LSYM, lead_in=True).crosstalk()),
+                     ("pass_fet()", lambda: _lsrc(_LN, _LSYM, lead_in=True).pass_fet())):
     try:
         _lmk().waveform()
         _lref.append(f"{_lname}: NOT REFUSED")
     except ValueError:
         pass
-check("a lead-in REFUSES every op whose meaning it would change (5 of 5 observed refusing)",
+check("a lead-in REFUSES every op whose meaning it would change (6 of 6 observed refusing)",
       not _lref, "; ".join(_lref) or "reflect(td_frac), ac_couple(fc_frac), digitize(n_out), "
-                                     "acquire, events")
+                                     "reflect() default, crosstalk(), pass_fet()")
+# ... and `acquire` and `events`, refused before 0.49, are ACCEPTED (#109): the acquisition samples
+# the extended record from the window's first instant, and events are placed on the window, so
+# both mean what they mean without a lead-in.
+_lacq = dict(sample_rate_hz=_LG.fs / 2, record_length=_LN // 2)
+_lev0 = _lsrc(_LN, _LSYM).events("runt", count=2).acquire(_lacq).realize()[1]
+_lev1 = _lsrc(_LN, _LSYM, lead_in=True).events("runt", count=2).acquire(_lacq).realize()[1]
+check("  ... while `acquire` and `events` are ACCEPTED, and the events land on the same stored "
+      "samples as without a lead-in",
+      [e.sample for e in _lev0.events] == [e.sample for e in _lev1.events] and len(_lev1.events),
+      f"without {[e.sample for e in _lev0.events]}, with {[e.sample for e in _lev1.events]}")
 from wfmsynth.compose import (_LEAD_LTI, _LEAD_SKIP, _LEAD_REJECT, _LEAD_ANALYTIC,
                               _EXEC as _LEXEC)
 _lunc = sorted(set(_LEXEC) - (_LEAD_LTI | _LEAD_SKIP | set(_LEAD_REJECT) | set(_LEAD_ANALYTIC)))
@@ -2458,7 +2481,9 @@ _sat = "crosstalk/1/aggressor"
 
 
 def _svic():
-    return Signal(seed=1, grid=_sg).carrier("nrz", n_ui=512, jitter=_sj)
+    # switch-on (#109): a record holding a sub-chain renders without history (#110), and the
+    # references below are composed by hand from parts, so the victim is the switch-on record
+    return Signal(seed=1, grid=_sg, lead_in=0).carrier("nrz", n_ui=512, jitter=_sj)
 
 
 def _slane(loss_db, noise_rms=0.02):
@@ -3426,7 +3451,9 @@ _trg_prof = dict(sample_rate_hz=500e6, record_length=_trg_g.n // 4, input_bandwi
 
 
 def _trg_link():
-    return (Signal(seed=3, grid=_trg_g).carrier("nrz", n_ui=2048, pattern="prbs7",
+    # switch-on (#109): a `trigger` cuts its window from the long render after the turn-on and
+    # takes no lead-in, so the long render it is checked against is the switch-on one too
+    return (Signal(seed=3, grid=_trg_g, lead_in=0).carrier("nrz", n_ui=2048, pattern="prbs7",
                                                 jitter=dict(rj=1.0))
             .lossy(loss_db=3.0, loss_at_ghz=0.02).rx_noise(rms=0.02).acquire(_trg_prof))
 
@@ -4232,7 +4259,9 @@ with warnings.catch_warnings():
               .edfa(gain_db=12, nf_db=5).photodetect(responsivity=0.8).tia(bw_hz=8e9))
     _ox = _olink.waveform()
     _ost = _oStreams(7)
-    _oh = _OPT.modulate_field(_odrive(7).waveform(), kind="mzm", er_db=10, alpha=0.3,
+    # an optical chain renders without history (its guard cannot be measured on a real probe,
+    # #109), so its drive, rendered here on its own, is the switch-on record too
+    _oh = _OPT.modulate_field(_odrive(7).with_lead_in(0).waveform(), kind="mzm", er_db=10, alpha=0.3,
                               linewidth_hz=1e6, grid=_og, rng=_ost.role("linewidth/1"))
     _oh = _OPT.field_mpi(_OPT.fiber(_oh, length_km=10.0, grid=_og), delay_samples=37,
                          reflectivity=0.05)

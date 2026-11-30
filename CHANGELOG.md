@@ -12,8 +12,49 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
-## Unreleased
+## 0.49.0 — 2026-11-30
 
+- **Fixed (#109): a record is a window on a link that was already running, by default.** Every
+  record used to open as the link switching on at sample 0, and every stage with memory answered
+  that step: on a 16 GBd PRBS7 link through 12 dB of loss, acquired at 80 GSa/s, the first
+  pattern repeat was **491 mV** off the later ones on a 0.8 V swing (and the third repeat still
+  8.5 mV off). It is now **0.016 mV**, with nothing to call. The chain is rendered with a
+  measured stretch of the same signal's history ahead of the record, and only the window is
+  handed back. On that link a render costs 14.2 ms against 12.5 ms (the guard is measured once
+  per chain and cached, and its tail rounds the render up to an FFT-friendly length); 96 dataset records take 0.31 s against 0.26 s.
+  - **What does not change.** The window holds exactly the symbols it holds without history
+    (`ground_truth()` and counts against `carrier_symbols` are unchanged); events land on the
+    same samples; `acquire()` stores exactly the window; white per-sample noise in the window is
+    the same draw, so a contrast that moves the channel (and so the guard) does not re-roll it;
+    SSC, ripple, periodic jitter and burst cadence keep their phase from the window's first
+    sample. Per-edge carrier jitter is drawn over the longer render.
+  - **Where it applies.** The default renders only history it knows on a chain whose guard it
+    can measure: a pattern carrier (`nrz`, `pam4`, `pam<N>`) whose preceding symbols are
+    recoverable, on a real-valued chain. Elsewhere the record renders exactly as before and
+    `lead_plan()` is None (TRAPS.md #49): analog, CMOS and captured sources; explicit
+    `symbols`/`coded` streams; I/Q and optical chains; `Channels` and `Segments`; chains holding
+    a sub-chain or a second-signal op (#110); ops placed at absolute times or sized per record.
+  - **How it is done.** The guard holds the symbols that really preceded the window (the
+    pattern's own continuation, or the LFSR run backward by `phase=`), and the line before it
+    sits at the pattern's DC level: a channel's sqrt(f) loss has an algebraic tail (1 % of a
+    step still to come at 30 ns), and only the DC content rides it, so a guard opening at a rail
+    left 2-4 mV however long it was, and one opening at the DC level leaves 0.02 mV after 32 ns.
+    The guard after the record is only as long as the chain reaches forward, so a causal chain
+    hardly pays for one.
+  - **`with_lead_in()`** now: not called = the default above; `with_lead_in()` = require history
+    (raises the reason); `with_lead_in(0)` = the switch-on record, byte-identical to 0.48.
+    `acquire()` and `events()` are accepted under a lead-in (they were refused). `LeadPlan`
+    reports `history` (`"true"`/`"wrapped"`), `dc` and `pad`.
+- **Fixed: `with_lead_in()` silently re-timed several ops.** A two-guard audit over every op in
+  the composer's knob table found that `crosstalk` (aggressor rate and delay stated per record),
+  `pass_fet` (its gate), and `reflect()`/`resonant_reflect()` with their default `td_frac`/
+  `f0_frac` all changed with the guard length (0.08-0.50 of span). They are refused now, with
+  the reason; so are `crosstalk_matrix`, `hybrid_echo`, `multipair` and a second `open_drain`
+  sink. Their history is #110. `open_drain` ranges its threshold and `center` to the window.
+- **Fixed: `examples/replay.py` would have replayed a recipe without `lead_in` with the new
+  default.** An absent key means no history, as `Signal.from_recipe` reads it. If you replay by
+  building a `Signal` and assigning a recipe's ops, pass `lead_in=recipe.get("lead_in", 0)`.
+- **Skill, version 16:** trap #49 and a reference section on running-link records.
 - **Skill (#107), version 15:** the agent skill is a rolodex. Its `description` is 40 words (was
   152, and it sits in context on every message) and `SKILL.md` is about 200 words (was 4,200,
   loaded on every trigger): the two rules that decide whether a record means anything, a table
@@ -23,6 +64,22 @@ samples is called out explicitly under **Changed output** below.
   files. `tests/test_skill_files.py` enforces the word budgets, that every file and command
   `SKILL.md` names exists, that every trap is in the area map exactly once, and that no line of
   the version-14 text was lost. No library code changed.
+
+### Changed output
+
+Recorded in `compose.NUMERIC_CHANGES`, see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+- **Every recipe written before 0.49 replays byte for byte.** A recipe without `lead_in` means
+  no history, which is what those recipes mean.
+- **A newly built chain that takes the default renders differently near the record's head**,
+  and its recipe gains one key, `"lead_in": "running"` (so its content digest changes). Build
+  with `with_lead_in(0)` to get the 0.48 record and recipe exactly.
+- **A recipe that ASKED for a lead-in before 0.49 renders differently** and warns on replay
+  (entry `lead_in`): the window now holds the same symbols as the record without one (before,
+  a carrier's guard extended the pattern forward and the window held `symbols[lead_ui:]`), the
+  guard opens at the DC level, an `"auto"` tail is only as long as the chain reaches forward,
+  `Jitter.f_pj` keeps its physical frequency and phase, and per-sample noise in the window is
+  the same draw as without the guard.
 
 ## 0.48.1 — 2026-11-13
 

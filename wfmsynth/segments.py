@@ -142,7 +142,7 @@ def _chain_ops(v, who, seed, grid):
     if isinstance(v, dict) and set(v) == {"ops"}:
         v = v["ops"]
     if isinstance(v, Signal):
-        if v.lead_in or v.lead_out is not None:
+        if v._lead_explicit():
             raise ValueError(f"Segments: {who} is a Signal with a lead-in. The occurrence's "
                              f"own lead is the stretch before its window; drop the lead-in.")
         if v.seed not in (0, seed):

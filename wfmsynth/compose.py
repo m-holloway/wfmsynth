@@ -17,10 +17,13 @@ waveform — and makes datasets reproducible, diffable and auditable.
     x, recipe = sig.waveform(), sig.recipe()        # samples + full provenance (JSON-able)
     assert (Signal.from_recipe(recipe).waveform() == x).all()   # exact round-trip
 
-`lead_in=True` renders a LEAD-IN and discards it, so the delivered record never contains the
-chain's turn-on: the samples before index 0 are a quiescent line, and a record that begins
-mid-pattern otherwise begins on a step no running link has. The guard length is measured from the
-chain's own impulse response. Default off, and off is bit-identical (see `Signal.with_lead_in`).
+A record is a WINDOW ON A RUNNING LINK by default (0.49, #109): the chain is rendered with a
+measured stretch of the same signal's history ahead of the record and only the window is handed
+back, so no stage answers a turn-on at sample 0. The window holds the same symbols, events and
+stored samples it would otherwise; `with_lead_in(0)` renders the link switching on instead, which
+is byte-identical to a pre-0.49 render, and is what a recipe without a `lead_in` key means. Where
+history cannot be rendered without inventing it the record renders as before; `lead_plan()` says
+which (see `Signal.with_lead_in`).
 
 Ops compose over the validated primitives (`physics`, `instrument`), so every knob is a
 real, documented parameter — nothing is hidden or randomized-but-unrecorded. Randomness
@@ -575,7 +578,7 @@ def _op_burst(x, p, streams, grid, idx):
     if t_off <= 0:
         return x                    # no off time at all: nothing to gate, not "gate every UI"
     period = t_on + t_off
-    phase = float(p.get("phase_s", 0.0)) * fs
+    phase = float(p.get("phase_s", 0.0)) * fs - float(p.get("_k0", 0))   # _k0: a lead-in
     intervals = []
     if t_on > 0:
         start = -(phase % period) if period > 0 else -phase
@@ -764,10 +767,10 @@ def _op_resonant_reflect(x, p, streams, grid, idx):
 
 def _op_supply_coupling(x, p, streams, grid, idx):
     kw = {k: p[k] for k in ("f_ripple_hz", "am_depth", "psij_ps", "supply") if k in p}
-    return P.supply_coupling(x, grid, **kw)
+    return P.supply_coupling(x, grid, k0=p.get("_k0", 0), **kw)
 
 
-def _op_open_drain(x, p, streams, grid, idx):
+def _op_open_drain(x, p, streams, grid, idx, win=None):
     """Re-derive the line voltage of an open-drain bus from a two-level carrier.
 
     The incoming carrier says WHEN a device is sinking; this says what the line then does. Low means
@@ -783,7 +786,10 @@ def _op_open_drain(x, p, streams, grid, idx):
     strong for the sink)."""
     from .physics import open_drain_line
     xa = np.asarray(x, float)
-    mid = 0.5 * (np.percentile(xa, 1) + np.percentile(xa, 99))
+    # the threshold, and `center`'s rescale below, are statistics of the DELIVERED window, not of
+    # a lead-in's guard (the window-ranged ops, like `digitize`)
+    ref = xa if win is None else xa[win]
+    mid = 0.5 * (np.percentile(ref, 1) + np.percentile(ref, 99))
     sink = xa < mid
     v_dd = float(p.get("v_dd", 3.3))
     sink_b = None
@@ -840,9 +846,10 @@ def _op_open_drain(x, p, streams, grid, idx):
                             r_sink_b_ohm=(float(p["r_sink_b_ohm"]) if "r_sink_b_ohm" in p
                                           else None))
     if p.get("center"):
-        lo, hi = float(np.percentile(y, 1)), float(np.percentile(y, 99))
+        yr = y if win is None else y[win]
+        lo, hi = float(np.percentile(yr, 1)), float(np.percentile(yr, 99))
         span = max(hi - lo, 1e-30)
-        keep = max(float(np.percentile(xa, 99)) - float(np.percentile(xa, 1)), 1e-30)
+        keep = max(float(np.percentile(ref, 99)) - float(np.percentile(ref, 1)), 1e-30)
         y = (y - 0.5 * (lo + hi)) * (keep / span)
     return y
 
@@ -888,7 +895,8 @@ def _op_intra_pair_skew(x, p, streams, grid, idx):
 def _op_ssc(x, p, streams, grid, idx):
     from . import cdr as CDR
     return CDR.apply_ssc(x, grid.fs, f_ssc=p.get("f_ssc", 32e3),
-                         spread=p.get("spread", 0.005), profile=p.get("profile", "down"))
+                         spread=p.get("spread", 0.005), profile=p.get("profile", "down"),
+                         k0=p.get("_k0", 0))
 
 
 def _op_drift(x, p, streams, grid, idx):
@@ -900,7 +908,8 @@ def _op_drift(x, p, streams, grid, idx):
 def _op_timing(x, p, streams, grid, idx):
     from . import cdr as CDR
     kw = {k: p[k] for k in ("ssc", "pj", "wander", "rj_ps", "phase_noise") if k in p}
-    ph = CDR.timing_source(len(x), grid, rng=streams.role(f"timing/{idx}"), **kw)
+    ph = CDR.timing_source(len(x), grid, rng=streams.role(f"timing/{idx}"), k0=p.get("_k0", 0),
+                           **kw)
     return CDR.apply_phase(x, ph)
 
 
@@ -1018,11 +1027,36 @@ def _op_timebase(x, p, streams, grid, idx):
     return INST.timebase_jitter(x, grid, rms_ps=p.get("rms_ps", 0.5), rng=streams.role(f"timebase/{idx}"))
 
 
-def _op_acquire(x, p, streams, grid, idx):
+def _op_acquire(x, p, streams, grid, idx, t0_samples=0, win=None):
     from . import acquire as ACQ
     prof = ACQ.AcquisitionProfile(**p["profile"])
-    taps = ACQ.acquire_record(x, grid, prof, rng=streams.role(f"acquire/{idx}"))
-    return taps[p.get("tap", "stored")]
+    taps = ACQ.acquire_record(x, grid, prof, rng=streams.role(f"acquire/{idx}"),
+                              t0_samples=t0_samples)
+    tap = p.get("tap", "stored")
+    if win is not None and tap in ("simulated", "conditioned"):
+        return taps[tap][win].copy()           # a synthesis-rate tap: the window of it
+    return taps[tap]
+
+
+def _events_on_window(x, p, streams, grid, idx, win, sink):
+    """`events` inside a lead-in render: placed and applied on the DELIVERED WINDOW, so an anchor,
+    a count, a density or a drawn position means what it means without a lead-in, and written back
+    into the extended record ahead of the stages that follow. Realized events go to `sink` in the
+    extended record's coordinates, which `_run` maps back onto the window at the end."""
+    import dataclasses
+    wgrid = None if grid is None else dataclasses.replace(grid, n=win.stop - win.start)
+    placed = [] if sink is not None else None
+    yw = (_op_events(x[win], p, streams, wgrid, idx, sink=placed) if placed is not None
+          else _EXEC["events"](x[win], p, streams, wgrid, idx))
+    y = np.array(x, copy=True)
+    y[win] = yw
+    if placed:
+        for e in placed:
+            e.sample += win.start
+            if e.t_s is not None:
+                e.t_s += win.start / float(grid.fs)
+        sink.extend(placed)
+    return y
 
 
 def _op_trigger(x, p, streams, grid, idx, sink=None):
@@ -1465,7 +1499,7 @@ def _flatten_driver(d, parent=None):
         return d
     ops = src.get("ops")
     if isinstance(ops, Signal):
-        if ops.lead_in or ops.lead_out is not None:
+        if ops._lead_explicit():
             raise ValueError(
                 f"net: driver {d.get('id')!r}'s source Signal sets a lead-in, which renders a "
                 f"LONGER record and discards the guard. A driver's level has to be the same "
@@ -1932,6 +1966,15 @@ LEAD_IN_REL = P.RESPONSE_REL              # -100 dB below the peak: the same thr
 # and `LEAD_SOURCE_TR * tr`, and this floor is why `lead_in='auto'` is never zero on a chain whose
 # ops are all memoryless.
 LEAD_SOURCE_TR = 32.0                     # multiples of the source's rise time (measured: 27 is exact)
+# The default: a lead-in whenever the chain can take one (see `Signal.with_lead_in`).
+RUNNING = "running"
+# Ops whose phase is counted from the record's first sample. Inside a lead-in render each is handed
+# `_k0` (the guard's length) and counts from there instead, so the window's SSC, ripple, periodic
+# jitter and burst cadence are exactly what the record without history has, whatever the guard.
+_LEAD_ANCHORED = ("ssc", "supply_coupling", "timing", "burst")
+# The least guard after the record, in samples: the band-limited resampler an `acquire` reads the
+# window's last instants through reaches this far past them.
+_LEAD_TAIL_MIN = 64
 
 # The ops the extent probe runs: LTI, deterministic, length-preserving, real-valued. These are the
 # ops that HAVE an impulse response, and they are exactly the ops that ring on a turn-on.
@@ -1953,7 +1996,7 @@ _LEAD_LTI = {"lossy", "reflect", "resonant_reflect", "ac_couple", "sparam", "cas
 # no impulse response to probe and it does not lengthen the chain's memory. `rx_noise` is
 # stochastic. `agc` is nonlinear and its block gain is a functional of the samples it sees, which
 # is why it is also in `_LEAD_WINDOW_RANGED` below.
-_LEAD_SKIP = {"carrier", "symbols", "coded", "nonlinearity", "crosstalk", "crosstalk_matrix", "digitize",
+_LEAD_SKIP = {"carrier", "symbols", "coded", "nonlinearity", "digitize",
               "store", "timebase", "timing", "ssc", "supply_coupling", "dfe",
               "optical", "dispersion", "eo", "fiber", "optical_mpi", "edfa", "photodetect", "tia",
               "dcd", "rx_noise", "agc",
@@ -1965,13 +2008,18 @@ _LEAD_SKIP = {"carrier", "symbols", "coded", "nonlinearity", "crosstalk", "cross
               # `gain`, `offset` and `gate` by a NUMBER and are per-sample; with a sub-chain
               # they, and `combine` always, are refused by `SUB.refuse_lead_in` first.
               "combine", "gain", "offset", "gate",
-              # `pass_fet` is a nonlinear per-sample decision (gate threshold, then either a
-              # divider or a diode clamp) with no impulse response of its own -- the same
-              # bucket `dcd`/`agc` are already in.
-              "pass_fet",
               # every `law` is a per-sample curve; the comparator's one bit of state is set by
               # the guard's own samples, which is the history a running signal would have had
               "law",
+              # `events` is placed and applied on the DELIVERED WINDOW of the extended render
+              # (see `_run`), so its anchors, counts, densities and drawn positions mean exactly
+              # what they mean without a lead-in; the history before it is untouched
+              "events",
+              # `acquire` samples the extended record from the window's first instant on
+              # (`acquire_record(t0_samples=)`), so its front end has already settled on the
+              # history when the stored record opens and the stored record IS the window. Ops
+              # after it run on the stored record and are not probed (see `_lead_extent`).
+              "acquire",
               # per-sample on the envelope (two rails mixed, a constant added) or stochastic
               "iq_imbalance", "iq_offset", "phase_noise"}
 # Ops with REAL memory but no probeable impulse response, whose extent is known in closed form.
@@ -1987,44 +2035,14 @@ _LEAD_SKIP = {"carrier", "symbols", "coded", "nonlinearity", "crosstalk", "cross
 # So: state the extent instead of probing for it. Each entry maps an op to a function of its own
 # params and the grid, returning the memory extent in SAMPLES. 5 tau is 99.3 % settled, which is the
 # same convergence the probe's 1e-5 relative threshold buys on an exponential.
-def _echo_reach(td_ps, f_hp_hz, f_hp_frac, grid):
-    """The memory of a hybrid echo, in samples: the round trip to the reflecting discontinuity,
-    plus the settling of the return-loss high-pass that shapes it.
-
-    5 tau is 99.3 % settled -- the same convergence the LTI probe's 1e-5 threshold buys on a
-    first-order response. A first-order high-pass whose corner is `f` of Nyquist has a time
-    constant of 1/(pi*f) samples, so the default 0.02 costs ~80 samples and a corner stated in Hz
-    costs whatever it costs."""
-    f = float(f_hp_frac)
-    if f_hp_hz is not None:
-        if grid is None:
-            raise ValueError("hybrid_echo: f_hp_hz needs a grid")
-        f = grid.hz_to_frac_nyquist(float(f_hp_hz))
-    td = float(td_ps or 0.0) * 1e-12 * float(grid.fs) if grid is not None else 0.0
-    return int(math.ceil(td + 5.0 / (math.pi * max(f, 1e-9))))
-
-
-# Ops with REAL memory and no probeable impulse response OF THEIR OWN INPUT, whose extent is
-# known in closed form.
-#
-# `hybrid_echo` and `multipair` are here for a reason the LTI probe cannot see: their memory is a
-# response to a DIFFERENT stream. Drive the chain with an impulse and the echo term does not
-# respond to it at all -- it is a fixed additive function of the op's own transmit -- so
-# `response_extent` measures zero and would size the guard to nothing while the echo's delay and
-# its return-loss filter tail are both real and both inside the record. `_LEAD_SKIP` ("has no
-# memory") would be the same silent error in the same direction. So: state the extent.
+# `hybrid_echo` and `multipair` once sat here too, sized in closed form, because their memory is a
+# response to a DIFFERENT stream (their own transmitter), which an impulse through the record cannot
+# probe. They are now refused (`_LEAD_SECOND_SIGNAL`): that other stream is rendered per record and
+# a lead-in changes its rate (#110). Bring their closed-form reach back with them: the round trip
+# plus 5 tau of the return-loss high-pass (1/(pi*f) samples for a corner `f` of Nyquist).
 _LEAD_ANALYTIC = {
     "open_drain": lambda o, grid: int(math.ceil(
         5.0 * float(o["r_pullup_ohm"]) * float(o["c_bus_f"]) * float(grid.fs))),
-    "hybrid_echo": lambda o, grid: _echo_reach(
-        o.get("td_ps"), o.get("f_hp_hz"), o.get("f_hp_frac", P.ECHO_HP_FRAC_NYQUIST), grid),
-    # the summed observation carries an echo AND a near-end crosstalk delay; the guard has to
-    # cover whichever reaches further back
-    "multipair": lambda o, grid: max(
-        _echo_reach(o.get("echo_td_ps"), o.get("echo_f_hp_hz"),
-                    P.ECHO_HP_FRAC_NYQUIST, grid) if o.get("echo_db") is not None else 0,
-        int(math.ceil(float(o.get("next_td_ps") or 0.0) * 1e-12 * float(grid.fs)))
-        if grid is not None else 0),
 }
 
 
@@ -2086,10 +2104,6 @@ _LEAD_REJECT = {
             "but the classification is per op name",
     "dac": "its full scale is taken from the record it is given, and a guard is part of that "
            "record",
-    "acquire": "it resamples the record onto a second rate, so the guard's sample count is not the "
-               "record's and the window cannot be sliced back out",
-    "events": "it places a localized mechanism at an absolute position in the record, and a lead-in "
-              "moves the record's origin (BACKLOG: shift event anchors by the lead-in)",
     "drift": "its profile is defined ACROSS the record ('0 to 1 over the capture'), so a longer "
              "render is a different drift",
     "sample_clock": "an independent clock covers a DIFFERENT SPAN of link time than the link's "
@@ -2097,6 +2111,28 @@ _LEAD_REJECT = {
                     "moves the window's own boundaries; sample the clock after slicing the "
                     "window out, or render the whole thing on the clock's grid",
 }
+# Ops that render a SECOND SIGNAL on the record's own grid -- an aggressor, a far-end transmitter, a
+# gate, a second sink -- from a spec that states its symbols or cycles PER RECORD, and a delay as a
+# fraction of it. On a lead-in render that second signal runs at another rate and lands at another
+# delay, so the window changes with the guard's length. MEASURED with a 4- against an 8-period guard
+# (max difference over the window, as a fraction of its span): crosstalk 0.08-0.19,
+# crosstalk_matrix 0.08, hybrid_echo 0.08-0.17, multipair 0.20-0.34, pass_fet 0.50, open_drain
+# with a second sink 0.72-0.95. Rendering that second signal with its own aligned history is
+# GitHub #110; until then a lead-in is refused, and by default these chains render as before.
+_LEAD_SECOND_SIGNAL = {
+    "crosstalk": "its aggressor is rendered on the record's grid with its symbols and delay "
+                 "stated per record",
+    "crosstalk_matrix": "its aggressors are rendered on the record's grid with their symbols "
+                        "stated per record",
+    "hybrid_echo": "its own transmitter is rendered on the record's grid with its symbols stated "
+                   "per record",
+    "multipair": "its other lanes are rendered on the record's grid with their symbols stated "
+                 "per record",
+    "pass_fet": "its gate is rendered on the record's grid with its cycles stated per record",
+}
+for _op, _why in _LEAD_SECOND_SIGNAL.items():
+    _LEAD_REJECT[_op] = (_why + ", so a lead-in would change its rate and delay in the window "
+                         "(#110)")
 # (op, key) pairs whose value is a FRACTION OF THE RECORD -- a fraction is not a physical quantity,
 # and a lead-in changes the record it is a fraction of. State these in absolute units instead.
 _LEAD_RELATIVE = {
@@ -2114,7 +2150,8 @@ _LEAD_RELATIVE = {
 # `agc` belongs here for the same reason and it is the sharper case: it does not merely allocate
 # codes, it MULTIPLIES the record, so a gain set from the guard's turn-on ringing puts the whole
 # record at the wrong level and every stated full scale downstream is then wrong.
-_LEAD_WINDOW_RANGED = {"digitize", "store", "agc"}
+# `open_drain` sets its sink threshold and its `center` rescale from the same kind of statistic.
+_LEAD_WINDOW_RANGED = {"digitize", "store", "agc", "open_drain"}
 
 
 def _lead_source_geometry(ops, grid):
@@ -2182,12 +2219,70 @@ def _lead_check_ops(ops):
                              "RECORD'S FIRST SAMPLE, and a lead-in moves that origin -- the "
                              "guard's own area would be delivered as an offset. Integrate "
                              "without a lead-in.")
+        if o["op"] == "open_drain" and (o.get("second") is not None or o.get("others")):
+            raise ValueError("lead_in: open_drain's other sinks are rendered on the record's grid "
+                             "with their symbols stated per record, so a lead-in would change "
+                             "their rate in the window (#110)")
+        if o["op"] == "reflect" and o.get("td_ps") is None and o.get("td_samples") is None:
+            raise ValueError("lead_in: reflect() without td_ps= or td_samples= takes its round "
+                             "trip as td_frac=0.12 OF THE RECORD, which a lead-in lengthens -- "
+                             "state the delay as td_ps= or td_samples=")
+        if o["op"] == "resonant_reflect" and (o.get("td_ps") is None or o.get("f0_ghz") is None):
+            raise ValueError("lead_in: resonant_reflect() without td_ps= and f0_ghz= takes its "
+                             "delay and resonance as fractions of the record (td_frac=0.12, "
+                             "f0_frac=0.25), which a lead-in lengthens -- state td_ps= and f0_ghz=")
         if o["op"] == "crosstalk" and o.get("kind", "fext") == "next":
             raise ValueError("lead_in: crosstalk(kind='next') delays the aggressor by td_frac, a "
                              "fraction of the record, which a lead-in lengthens")
 
 
 def _lead_extent(ops, grid, seed, n, rel=LEAD_IN_REL):
+    """MEASURE how many samples of history this chain needs (see `_lead_reach`)."""
+    return _lead_reach(ops, grid, seed, n, rel)[0]
+
+
+# The probe is the costly part of a lead-in plan (MEASURED: 40 ms of a 53 ms render of a 12 dB
+# channel, because the probe doubles to 131 k samples and runs the channel at every length), and it
+# depends only on the probed ops, the rate and the record length -- not on the seed or the source.
+# A dataset renders one chain many times, so the answer is kept, keyed on a CONTENT hash of those
+# inputs (arrays by their bytes, never by `repr`, which elides). Anything that cannot be hashed
+# that way is simply not cached.
+_REACH_CACHE = {}
+_REACH_CACHE_MAX = 256
+
+
+def _content_key(obj):
+    import hashlib
+    if isinstance(obj, dict):
+        return ("d",) + tuple((str(k), _content_key(v)) for k, v in sorted(obj.items(), key=lambda kv: str(kv[0])))
+    if isinstance(obj, (list, tuple)):
+        return ("l",) + tuple(_content_key(v) for v in obj)
+    if isinstance(obj, np.ndarray):
+        a = np.ascontiguousarray(obj)
+        return ("a", a.dtype.str, a.shape, hashlib.sha1(a.tobytes()).hexdigest())
+    if obj is None or isinstance(obj, (bool, int, float, complex, str, np.generic)):
+        return ("s", type(obj).__name__, repr(obj))
+    raise TypeError(type(obj).__name__)
+
+
+def _lead_reach(ops, grid, seed, n, rel=LEAD_IN_REL):
+    first_acq = next((i for i, o in enumerate(ops) if o["op"] == "acquire"), len(ops))
+    todo = [o for o in ops[:first_acq] if o["op"] in _LEAD_LTI]
+    try:
+        key = _content_key([todo, None if grid is None else (grid.fs, getattr(grid, "baud", None),
+                                                               DOMAIN.of(grid)), int(n), rel])
+    except TypeError:
+        return _lead_reach_measured(ops, grid, seed, n, rel)
+    got = _REACH_CACHE.get(key)
+    if got is None:
+        got = _lead_reach_measured(ops, grid, seed, n, rel)
+        if len(_REACH_CACHE) >= _REACH_CACHE_MAX:
+            _REACH_CACHE.pop(next(iter(_REACH_CACHE)))
+        _REACH_CACHE[key] = got
+    return got
+
+
+def _lead_reach_measured(ops, grid, seed, n, rel=LEAD_IN_REL):
     """MEASURE how many samples of history this chain needs, in samples.
 
     The chain's LTI ops are applied to a unit impulse at index 0 on a probe grid; the transform of
@@ -2199,11 +2294,17 @@ def _lead_extent(ops, grid, seed, n, rel=LEAD_IN_REL):
     buffer from the impulse to the end, the longest quiet run is the part BEFORE it, and
     `response_extent`'s "does it fit in half the probe" test passes at every probe length while
     reporting half of it -- measured 2048 / 4096 / 8192 / 21025 for one lossy channel at probe
-    lengths 4096 / 8192 / 16384 / 65536, against 21025 from every probe length with the impulse at 0."""
+    lengths 4096 / 8192 / 16384 / 65536, against 21025 from every probe length with the impulse at 0.
+
+    Returns ``(extent, pre)``: the response's whole extent, and how far it reaches FORWARD -- its
+    pre-cursor, in samples, which is what the guard AFTER the record has to cover. A causal chain
+    has none. Only the ops before the first `acquire` are probed: they run on the synthesis grid
+    the guard is measured on, and the ones after it run on the stored record."""
     import dataclasses
-    todo = [o for o in ops if o["op"] in _LEAD_LTI]
+    first_acq = next((i for i, o in enumerate(ops) if o["op"] == "acquire"), len(ops))
+    todo = [o for o in ops[:first_acq] if o["op"] in _LEAD_LTI]
     if not todo:
-        return 0
+        return 0, 0
     st = Streams(int(seed))
 
     def make_H(nfft):
@@ -2222,8 +2323,9 @@ def _lead_extent(ops, grid, seed, n, rel=LEAD_IN_REL):
 
     cap = int(min(P.PROBE_MAX, max(4 * n, 4 * P.PROBE_N0)))
     with P.zero_edges():          # an impulse at index 0 is not a step down from a held level
-        return int(P.response_extent(make_H, rel=rel, n0=min(P.PROBE_N0, max(8, n)),
-                                     probe_max=cap, warn=False))
+        extent, lag_min = P._response_arc(make_H, rel=rel, n0=min(P.PROBE_N0, max(8, n)),
+                                          probe_max=cap, warn=False)
+    return int(extent), int(max(0, -lag_min))
 
 
 def _lead_source_reach(src, n, n_ui):
@@ -2232,6 +2334,165 @@ def _lead_source_reach(src, n, n_ui):
     clamped rise time; the sizer must not warn a second time for the same recipe)."""
     tr, _ = P.resolve_rise_time(float(src.get("tr_frac", 0.15)), n / n_ui, warn=False)
     return int(np.ceil(LEAD_SOURCE_TR * float(tr)))
+
+
+# ------------------------------------------------- what the source was doing before the record
+# A lead-in is only as good as the history it renders, and two things about that history decide
+# whether the delivered record is a window on a RUNNING link.
+#
+# 1. THE SYMBOLS THE WINDOW HOLDS DO NOT CHANGE. The window is rendered from exactly the symbols
+#    the same recipe sends without a lead-in, and the guard holds the symbols that PRECEDED them in
+#    the same sequence: for a periodic pattern whose record holds a whole period, the window's own
+#    cyclic continuation (which IS the preceding symbols); for a shift-register pattern longer than
+#    the record, the generator run from `lead_ui` symbols earlier (`phase=`, a matrix power, so a
+#    PRBS31 costs nothing). Either is checked against the window before it is used. So
+#    `ground_truth()`, an event's symbol anchor and a bit-error count against `carrier_symbols`
+#    all mean what they meant. Only a pattern with no recoverable history (a rejection-sampled
+#    PAM-N, a line code) falls back to the window's own cyclic continuation -- the right symbol
+#    statistics, but not the preceding symbols -- and `LeadPlan.history` says which.
+#    (Before 0.49 a carrier's lead-in extended the pattern FORWARD, so the window held different
+#    symbols from the record without one, and `ground_truth()` disagreed with it.)
+#
+# 2. THE LINE STARTS AT THE PATTERN'S DC LEVEL. Every stage holds its input's first sample as the
+#    history before it (#100), and a guard opening on a symbol is a line that sat at a rail for
+#    ever and then started. A channel's sqrt(f) loss has an ALGEBRAIC tail -- MEASURED on 12 dB at
+#    8 GHz: 1 % of a step still to come at 30 ns, 0.3 % at 100 ns, 0.09 % at 300 ns -- so that
+#    rail-to-mean step is still settling long after any affordable guard, and only the DC content
+#    rides the tail. So the guard OPENS at the pattern's mean level: the DC a running link has,
+#    which each stage's held history then carries forward by its own DC gain.
+#    MEASURED on that channel (16 GBd PRBS7, first 4 periods against the last 4, mV on 0.8 V):
+#
+#        history before the record      starting at a rail    starting at the DC level
+#        none                              430                     48
+#        1 period   (8 ns)                  12.3                    2.7
+#        4 periods (32 ns)                   3.7                    0.02
+#        8 periods (64 ns)                   2.1                    0.01
+#
+#    The DC level is set on the source's SAMPLES, not its symbols -- a DC symbol would be an edge
+#    the source then shapes into the history -- over one quantum (a UI, or the few UI that keep
+#    samples-per-UI exact) added AHEAD of the history the guard was sized for. Every deviation
+#    from the true history is then confined to before the sized history, which the measured
+#    guard covers by construction, and a guard sized to exactly a stage's reach still holds all
+#    of it. The guard's END gets the same treatment, because a zero-phase stage holds the
+#    record's last sample as the line's future just as every stage holds its first as the past.
+#    Both are discarded with the guard.
+_DATA_KINDS = ("nrz", "pam4")
+
+
+def _is_data_carrier(src):
+    k = str(src.get("kind"))
+    return src["op"] == "carrier" and (k in _DATA_KINDS or re.fullmatch(r"pam\d+", k) is not None)
+
+
+def _pattern_period(kind, pattern):
+    """The symbol period of a carrier's pattern, or None when it has none this module can state.
+    Every use is checked against the generated symbols, so a wrong entry costs a fallback, not a
+    wrong record."""
+    kind, pattern = str(kind), str(pattern)
+    if kind == "nrz":
+        if pattern in ("legacy", "prbs7"):
+            return 127
+        if pattern == "clock":
+            return 2
+        order = P.NRZ_PRBS_PATTERNS.get(pattern)
+        return None if order is None else (1 << order) - 1
+    if kind == "pam4":
+        return {"legacy": 127 * 511, "prbs13q": 8191, "prbs31q": (1 << 31) - 1}.get(pattern)
+    if pattern == "clock":
+        return 2
+    return None
+
+
+# The patterns whose generator honours `phase=` (an LFSR, advanced by a matrix power), so the
+# symbols before the record can be generated even when the record is shorter than the period.
+def _phaseable(kind, pattern):
+    kind, pattern = str(kind), str(pattern)
+    if kind == "nrz":
+        return pattern in ("legacy", "prbs7") or pattern in P.NRZ_PRBS_PATTERNS
+    return kind == "pam4" and pattern == "legacy"
+
+
+def _carrier_pattern(src):
+    kind = src["kind"]
+    return src.get("pattern", "uniform" if re.fullmatch(r"pam\d+", str(kind)) and kind != "pam4"
+                   else "legacy")
+
+
+def _history_known(src, n_ui):
+    """Whether the symbols before the record can be RECOVERED for this carrier -- decided from the
+    pattern, without generating it (the default asks this on every render and every recipe).
+    `_lead_history` still checks what it generates against the window."""
+    if not _is_data_carrier(src):
+        return False
+    kind, pattern = src["kind"], _carrier_pattern(src)
+    per = _pattern_period(kind, pattern)
+    return per is not None and (per <= n_ui or _phaseable(kind, pattern))
+
+
+# A pattern's DC level over a whole period does not depend on the seed (which is its phase).
+_DC_CACHE = {}
+
+
+def _pattern_dc(kind, pattern, per, seed):
+    key = (str(kind), str(pattern))
+    dc = _DC_CACHE.get(key)
+    if dc is None:
+        order = P.NRZ_PRBS_PATTERNS.get(str(pattern)) if kind == "nrz" else None
+        if kind == "nrz" and (pattern in ("legacy", "prbs7") or order is not None):
+            dc = 1.0 / per         # a maximal LFSR: 2**(N-1) ones against 2**(N-1) - 1 zeros
+        elif per <= (1 << 20):
+            dc = float(np.asarray(P.carrier_symbols(kind, per, seed, pattern)).mean())
+        else:
+            return None
+        _DC_CACHE[key] = dc
+    return dc
+
+
+def _lead_history(src, n_ui, lead_ui, tail_ui):
+    """``(symbols, how, dc)`` for a lead-in render of the source op `src`: the symbols to render
+    over ``lead_ui + n_ui + tail_ui`` UI, of which ``[lead_ui : lead_ui + n_ui]`` are EXACTLY the
+    symbols the record holds without a lead-in; `how` is ``'true'`` when the guard holds the
+    symbols that really preceded them and ``'wrapped'`` when it holds the window's own cyclic
+    continuation; `dc` is the pattern's DC level, which `_run` sets on the guard's outermost
+    samples (`LeadPlan.pad`). See the block above."""
+    j = np.arange(-int(lead_ui), int(n_ui) + int(tail_ui))
+    if src["op"] != "carrier":
+        # an explicit stream repeats by definition, so its own continuation IS its history
+        win = np.asarray(_source_symbols(src), float)
+        ext, how, dc = win[j % n_ui], "true", float(win.mean())
+    else:
+        kind, seed = src["kind"], src.get("seed", 1)
+        pattern = _carrier_pattern(src)
+        win = np.asarray(P.carrier_symbols(kind, n_ui, seed, pattern), float)
+        per = _pattern_period(kind, pattern)
+        if per is not None and per <= n_ui and np.array_equal(win[per:], win[:n_ui - per]):
+            ext, how, dc = win[j % per], "true", float(win[:per].mean())
+        else:
+            ext = None
+            if per is not None and _phaseable(kind, pattern):
+                gen = np.asarray(P.carrier_symbols(kind, len(j), seed, pattern,
+                                                   phase=(-int(lead_ui)) % per), float)
+                if np.array_equal(gen[lead_ui:lead_ui + n_ui], win):
+                    ext, how = gen, "true"
+                    dc = _pattern_dc(kind, pattern, per, seed)
+                    if dc is None:
+                        dc = float(gen.mean())
+            if ext is None:
+                ext, how, dc = win[j % n_ui], "wrapped", float(win.mean())
+    return np.array(ext, float), how, dc
+
+
+def _scaled_jitter(src, n_ui, n_ui_ext, ui0=0):
+    """The source's jitter spec for the extended render. `f_pj` is in cycles PER RECORD, so it is
+    scaled with the record to keep the same physical frequency, and its phase is counted from the
+    window's first UI (`ui0`, the lead-in in UI); the other terms are per edge."""
+    j = src.get("jitter")
+    if not j or not j.get("pj"):
+        return j
+    j = dict(j)
+    j["f_pj"] = float(j.get("f_pj", 5.0)) * n_ui_ext / n_ui
+    j["ui0"] = float(j.get("ui0", 0.0)) + ui0
+    return j
 
 
 def _lead_quantum(req, p_quantum):
@@ -2243,7 +2504,26 @@ def _lead_quantum(req, p_quantum):
     return k * int(p_quantum), k
 
 
-def _lead_size(spec, ops, grid, seed, n, p_quantum, measured=None, floor=0):
+def _lead_smooth_tail(n, lead, kt, p_quantum, tries=64):
+    """The smallest tail (in quanta, at least `kt`) that makes the extended render a 5-smooth
+    length, or `kt` when none is near. The guard is ours to size, the record is not: a stage that
+    transforms at the render's own length (`probe_loading`, a brickwall scope) is several times
+    slower at a length with a large prime factor, and a guard of whole UI added to a friendly
+    record is rarely friendly itself. A few more samples of tail are free by comparison."""
+    q = int(p_quantum)
+    n_ext = lead + n + kt * q
+    c = n_ext
+    for _ in range(tries):
+        c = P.next_smooth_length(c)
+        if c > n_ext + max(n_ext // 16, q):        # never more than ~6 % for a friendly length
+            break
+        if (c - lead - n) % q == 0:
+            return (c - lead - n) // q
+        c += 1
+    return kt
+
+
+def _lead_size(spec, ops, grid, seed, n, p_quantum, measured=None, floor=0, warn=True):
     """Resolve a lead-in spec to ``(samples, k_ui_multiples, measured_or_None)``.
 
     ``None``/``False``/``0`` -> off. ``True``/``'auto'`` -> the measured chain extent, CAPPED at
@@ -2254,13 +2534,12 @@ def _lead_size(spec, ops, grid, seed, n, p_quantum, measured=None, floor=0):
     if spec is None or spec is False or spec == 0:
         return 0, 0, measured
     if spec is True or spec == "auto":
-        first = measured is None
-        if first:
+        if measured is None:
             measured = _lead_extent(ops, grid, seed, n)
         req = max(measured, int(floor))          # the source's own settling, which no probe sees
         if req > n:
-            if not first:
-                return _lead_quantum(n, p_quantum) + (measured,)   # already warned for the lead-in
+            if not warn:          # the default mode, or the tail of a lead-in that already warned
+                return _lead_quantum(n, p_quantum) + (measured,)
             warnings.warn(
                 f"lead_in='auto': the chain's measured impulse-response extent is {req} samples, "
                 f"longer than the {n}-sample record; capping the lead-in at one record. The "
@@ -2338,6 +2617,88 @@ def _grid_now(ops, grid, x, dom, fc):
                                fc_hz=fc if dom == DOMAIN.IQ else None)
 
 
+class _WindowedRNG:
+    """A role's generator inside a lead-in render, so the WINDOW's randomness is the record's own.
+
+    A lead-in render is longer, and a per-sample draw over it would otherwise hand the window a
+    different slice of the role's stream than the same record without history -- and the guard's
+    length is measured from the channel, so turning a channel knob would re-roll every noise
+    realization with it, and a contrastive pair would no longer differ in one factor. So a draw
+    whose last axis is the extended record's length is assembled from three streams: the guard
+    before the window from one derived for it, the WINDOW from the role's own stream (consuming
+    exactly what the record without history consumes), and the guard after from another derived
+    one. Location and scale arrays of that length are cut the same way. White per-sample noise in
+    the window is therefore identical to the record without history, bit for bit. Any other draw
+    (per-edge jitter, a handful of core offsets, a stored record after `acquire`) goes to the
+    role's stream unchanged."""
+
+    _SIZE_AT = {"normal": 2, "standard_normal": 0, "uniform": 2, "integers": 2, "random": 0,
+                "exponential": 1, "standard_t": 1}
+
+    def __init__(self, main, lead, n, tail):
+        self._main, self._lead, self._n, self._tail = main, int(lead), int(n), int(tail)
+        self._N = self._lead + self._n + self._tail
+        self._side = {}
+
+    def _derived(self, k):
+        g = self._side.get(k)
+        if g is None:
+            ss = self._main.bit_generator.seed_seq
+            g = np.random.default_rng(np.random.SeedSequence(
+                entropy=ss.entropy, spawn_key=tuple(ss.spawn_key) + (0x4C454144, k)))
+            self._side[k] = g
+        return g
+
+    def __getattr__(self, attr):
+        f = getattr(self._main, attr)
+        at = self._SIZE_AT.get(attr)
+        if at is None:
+            return f
+
+        def draw(*args, **kw):
+            args = list(args)
+            size = kw["size"] if "size" in kw else (args[at] if len(args) > at else None)
+            shape = ((int(size),) if isinstance(size, (int, np.integer))
+                     else tuple(size) if size is not None else ())
+            if not shape or shape[-1] != self._N:
+                return f(*args, **kw)
+            parts = []
+            for gen, a, b in ((self._derived(0), 0, self._lead),
+                              (self._main, self._lead, self._lead + self._n),
+                              (self._derived(1), self._lead + self._n, self._N)):
+                if b == a:
+                    continue
+                cut = [v[..., a:b] if isinstance(v, np.ndarray) and v.ndim
+                       and v.shape[-1] == self._N else v for v in args]
+                kcut = {k: (v[..., a:b] if isinstance(v, np.ndarray) and v.ndim
+                            and v.shape[-1] == self._N else v) for k, v in kw.items()}
+                sub = shape[:-1] + (b - a,)
+                if "size" in kcut or len(cut) <= at:
+                    kcut["size"] = sub
+                else:
+                    cut[at] = sub
+                parts.append(getattr(gen, attr)(*cut, **kcut))
+            return np.concatenate(parts, axis=-1)
+        return draw
+
+
+class _WindowedStreams:
+    """The render's `Streams`, handing out `_WindowedRNG`s; everything else passes through."""
+
+    def __init__(self, st, plan):
+        self._st, self._plan, self._made = st, plan, {}
+
+    def role(self, name):
+        g = self._made.get(name)
+        if g is None:
+            p = self._plan
+            g = self._made[name] = _WindowedRNG(self._st.role(name), p.lead, p.n, p.tail)
+        return g
+
+    def __getattr__(self, attr):
+        return getattr(self._st, attr)
+
+
 @dataclass
 class LeadPlan:
     """What a lead-in render will do, resolved and reportable BEFORE it is rendered: the guard
@@ -2355,6 +2716,12 @@ class LeadPlan:
     quantum: int
     ops: list
     grid: object
+    # 'true' when the guard holds the symbols that really preceded the window, 'wrapped' when it
+    # holds the window's own cyclic continuation (see `_lead_history`), None for a source that is
+    # not a symbol stream
+    history: object = None
+    dc: object = None                  # the level the guard opens on: the pattern's mean
+    pad: int = 0                       # samples at each end of the guard held at `dc`
 
     @property
     def window(self):
@@ -2364,7 +2731,8 @@ class LeadPlan:
         return (f"lead {self.lead} + record {self.n} + tail {self.tail} = {self.n_ext} samples "
                 f"({self.n_ext / self.n:.3f}x the render), guard measured "
                 f"{'n/a' if self.measured is None else self.measured} samples against the "
-                f"source's own {self.floor}-sample settling, quantised to {self.quantum} (1 UI)")
+                f"source's own {self.floor}-sample settling, quantised to {self.quantum} (1 UI)"
+                + ("" if self.history is None else f"; {self.history} symbol history"))
 
 
 def _stated(params):
@@ -2378,12 +2746,14 @@ class Signal:
     seed: int = 0
     grid: Optional[Grid] = None
     ops: list = field(default_factory=list)
-    # A RENDERED-AND-DISCARDED LEAD-IN (see the block above `KIND_RANK`). None = off, and off is
-    # byte-identical to every recipe ever rendered. True/"auto" = measure the chain's own
-    # impulse-response extent. An integer = that many samples. `lead_out` mirrors `lead_in` unless
-    # it is given: a zero-phase stage reaches FORWARD as well as back, and the frequency-domain
-    # stages that are still circular wrap the record's tail onto its head, so both ends need guard.
-    lead_in: object = None
+    # A RENDERED-AND-DISCARDED LEAD-IN (see `with_lead_in` and the block above `LEAD_IN_REL`).
+    # RUNNING (the default) = measure one whenever this chain can take one, else render as before.
+    # True/"auto" = require one (raise, with the reason, when the chain cannot take one). An integer
+    # = that many samples. None/0/False = off: the record is the link switching on at sample 0,
+    # byte-identical to a pre-0.49 render. `lead_out` is the guard after the record: by default
+    # as far as the chain reaches FORWARD (a zero-phase stage's pre-cursor, the source's own edge
+    # shaping), and nothing more for a causal chain.
+    lead_in: object = RUNNING
     lead_out: object = None
     # ``(record, chain name)`` for a chain handed out by `Channels.signal(name)`: it renders
     # as that channel does inside its record -- the record's seed and the chain's namespace --
@@ -3872,88 +4242,186 @@ class Signal:
         return self._add("events", kind=kind, on=on, **params)
 
     def with_lead_in(self, lead_in=True, lead_out=None):
-        """Render a LEAD-IN and discard it, so the record the caller receives never contains the
-        chain's turn-on. Chainable; returns self.
+        """Choose how much history the record has before its first sample. Chainable; returns self.
 
-        A linear convolution (U-16) means the samples before index 0 are a quiescent line, so a
-        record that begins mid-pattern begins with a step no running link has, and every stage with
-        memory answers that step. This renders `lead_in` extra samples of the same pattern before
-        the record and `lead_out` after it, runs the whole chain on the longer record, and hands
-        back only the middle -- so the turn-on, a zero-phase stage's missing pre-cursor and any
-        still-circular stage's wrap all land in samples that are thrown away.
+        A RECORD IS A WINDOW ON A SIGNAL THAT WAS ALREADY RUNNING, and by default (0.49) that is
+        what you get: the chain is rendered with a measured stretch of the same signal's history
+        ahead of the record (and as much after it as the chain reaches forward), and only the
+        window is handed back. Without it every stage with memory answers a turn-on at sample 0
+        -- MEASURED on a 12 dB, 16 GBd PRBS7 link acquired at 80 GSa/s, the first pattern repeat
+        was 491 mV off the later ones on a 0.8 V swing, and the third repeat still 8.5 mV off.
+        You do not need to call this to get that; call it to change it.
 
-          lead_in=True / "auto"  MEASURE it: the larger of `physics.response_extent` on the
-                                 chain's own combined impulse response (-100 dB below its peak) and
-                                 the SOURCE's own settling, `LEAD_SOURCE_TR * tr`, which no impulse
-                                 probe can see because a carrier is not a filter of the record.
-                                 Capped at one record, with a warning naming the measurement when
-                                 the cap bites.
-          lead_in=<int>          that many samples, honoured as given.
-          lead_in=None / 0       off, and off is bit-identical to no lead-in at all.
-          lead_out=None          the same length as the lead-in. 0 for none.
+          (not called)           RUNNING: a measured lead-in whenever this chain can take one;
+                                 otherwise the record renders exactly as before 0.49, and
+                                 `lead_plan()` is None. The recipe stores what was resolved.
+          lead_in=True / "auto"  REQUIRE one: measured, and a ValueError naming the reason when
+                                 this chain cannot take one.
+          lead_in=<int>          that many samples, honoured as given (rounded up to a whole UI).
+          lead_in=0 / None       none: the record is the link SWITCHING ON at sample 0 -- the
+                                 right model of a power-up, and byte-identical to a pre-0.49
+                                 render of the same recipe.
+          lead_out=None          as far as the chain reaches forward; an integer overrides.
 
-        Either guard is rounded UP to a whole number of UI, because samples-per-UI is ``n/n_ui``
-        and a lead-in that changed it would re-time the record instead of adding history to its
-        head. `lead_plan()` reports the resolved lengths and the measurement they came from without
-        rendering. Ops whose knobs are a fraction of the record, or that change the record's
-        length, or that place something at an absolute position in it, are REFUSED with the reason
-        rather than silently moved -- see `_LEAD_REJECT` / `_LEAD_RELATIVE`.
+        HOW LONG. The larger of `physics.response_extent` on the chain's own combined impulse
+        response (-100 dB below its peak) and the SOURCE's own settling, `LEAD_SOURCE_TR * tr`,
+        which no impulse probe can see. Capped at one record (an explicit "auto" warns when the
+        cap bites). `lead_plan()` reports the lengths, the measurement behind them and what the
+        render costs, without rendering.
 
-        THE RECORD IS A DIFFERENT RECORD, and that is the point: its head now has history. With a
-        `carrier` the pattern is extended FORWARD, so the window holds symbols[lead_ui:] of the
-        same PRBS -- genuine history, and identical symbols when `lead_ui` is a multiple of the
-        pattern period. With `symbols` (an explicit repeating stream) the lead-in is that stream's
-        own cyclic prefix, so the window holds exactly the stream that was passed."""
-        self.lead_in = lead_in
+        WHAT DOES NOT CHANGE. The window holds exactly the symbols the record holds without a
+        lead-in, and the guard holds the symbols that preceded them (`LeadPlan.history`), so
+        `ground_truth()`, event anchors and a bit-error count against `carrier_symbols` are
+        unchanged. Events are placed on the window, and `acquire()` stores exactly the window.
+        The line before the guard sits at the pattern's DC level, which is what makes a short
+        guard enough against a channel's slow tail (see `_lead_history`).
+
+        WHAT DOES. The samples near the record's head (that is the point), and every random draw,
+        because the render is longer: a jittered or noisy record draws different numbers than it
+        did before 0.49. Anything whose phase is counted from the record's start (SSC, periodic
+        jitter, a supply tone) starts mid-cycle, because the link was already running.
+
+        WHERE THE DEFAULT DOES NOT APPLY, nothing is invented and the record renders exactly as
+        before 0.49 (`lead_plan()` is None): the default renders history only where it is KNOWN
+        and the guard can be MEASURED -- a pattern carrier (`nrz`, `pam4`, `pam<N>`) whose
+        preceding symbols are recoverable, on a chain that stays real-valued. So not an analog,
+        CMOS or captured source, an explicit `symbols`/`coded` stream (whose history is the
+        caller's), an `iq`/`ofdm` burst or an optical field, a chain inside a multi-channel record
+        or a segment, or a chain holding an op placed at an absolute time or sized as a fraction of
+        the record (`_LEAD_REJECT` / `_LEAD_RELATIVE`). `with_lead_in()` on those either applies
+        the explicit form (an explicit stream is then taken to repeat; `LeadPlan.history` says so)
+        or raises the reason."""
+        self.lead_in = 0 if lead_in is None else lead_in
         self.lead_out = lead_out
         return self
 
+    def _lead_explicit(self):
+        """True when a lead-in was ASKED FOR (not the default), which is what a sub-chain, a
+        multi-channel record and a segment refuse."""
+        return (bool(self.lead_in) and self.lead_in != RUNNING) or self.lead_out is not None
+
     def lead_plan(self):
-        """The resolved `LeadPlan` for this Signal's lead-in, or None when it is off. Reports the
-        guard lengths, the measured extent behind them and the extended geometry WITHOUT rendering,
-        so a caller can see (and a dataset can record) what a render is about to pay for."""
-        if not self.lead_in and not self.lead_out:
-            return None
+        """The resolved `LeadPlan` for this Signal's lead-in, or None when the record has none --
+        either because it was turned off or because, by default, this chain cannot take one.
+        Reports the guard lengths, the measurement behind them, the extended geometry and which
+        history was rendered WITHOUT rendering, so a caller can see (and a dataset can record)
+        what a render is about to pay for."""
+        return self._lead_resolve()[0]
+
+    def _lead_resolve(self):
+        """``(plan or None, reason or None)``. In the default RUNNING mode a chain that cannot
+        take a lead-in resolves to ``(None, why)`` instead of raising."""
+        soft = self.lead_in == RUNNING
+        if soft:
+            why = self._lead_refusal()
+            if why is not None:
+                return None, why
+            spec_in = "auto"
+        else:
+            spec_in = self.lead_in
+        if not spec_in and not self.lead_out:
+            return None, "off"
         n, n_ui, quantum, q_ui = _lead_source_geometry(self.ops, self.grid)
         if self.grid is not None and getattr(self.grid, "segments", None):
             raise ValueError("lead_in: a segmented grid's anchors are resolved from the record's "
                              "start, which a lead-in moves; not supported")
         _lead_check_ops(self.ops)
+        src0 = self.ops[0]
+        reach_src = _lead_source_reach(src0, n, n_ui)
         # The floor is what no probe can see: the source's own settling, and any op whose memory is
         # known in closed form rather than measurable.
-        floor = max(_lead_source_reach(self.ops[0], n, n_ui),
-                    _lead_analytic_reach(self.ops, self.grid))
-        L, kl, meas = _lead_size(self.lead_in, self.ops, self.grid, self.seed, n, quantum,
-                                 floor=floor)
-        spec_out = self.lead_in if self.lead_out is None else self.lead_out
-        T, kt, meas = _lead_size(spec_out, self.ops, self.grid, self.seed, n, quantum,
-                                 measured=meas, floor=floor)
+        floor = max(reach_src, _lead_analytic_reach(self.ops, self.grid))
+        meas = pre = None
+        if spec_in in (True, "auto") or self.lead_out in (True, "auto"):
+            meas, pre = _lead_reach(self.ops, self.grid, self.seed, n)     # ONE probe for both
+        L, kl, meas = _lead_size(spec_in, self.ops, self.grid, self.seed, n, quantum,
+                                 measured=meas, floor=floor, warn=not soft)
+        if self.lead_out is not None:
+            T, kt, _ = _lead_size(self.lead_out, self.ops, self.grid, self.seed, n, quantum,
+                                  measured=meas, floor=floor, warn=False)
+        elif spec_in in (True, "auto"):
+            # FORWARD reach only: the chain's measured pre-cursor, and the source's own edge
+            # shaping when it is zero-phase. A causal chain needs no guard after the record, so
+            # it does not pay for one.
+            fwd = max(pre, 0 if src0.get("causal") else reach_src, _LEAD_TAIL_MIN)
+            T, kt = _lead_quantum(min(fwd, n), quantum)
+        else:
+            T, kt = L, kl                    # an explicit length: the same after as before
         if L == 0 and T == 0:
-            return None
+            return None, "off"
+        stream = src0["op"] in ("symbols", "coded") or _is_data_carrier(src0)
+        if stream:
+            # one quantum AHEAD of the history the guard was sized for, at each end, whose
+            # SAMPLES are set to the pattern's DC level once the source has rendered it (`_run`):
+            # the line every stage takes as the past (and future) is then the running link's DC,
+            # and the sized history is all real (see `_lead_history`)
+            kl, kt = kl + (1 if kl else 0), kt + (1 if kt else 0)
+            L, T = kl * quantum, kt * quantum
+        if self.lead_out is None:
+            kt = _lead_smooth_tail(n, L, kt, quantum)
+            T = kt * quantum
         lead_ui, tail_ui = kl * q_ui, kt * q_ui
         n_ext = L + n + T
-        src = dict(self.ops[0])
+        src = dict(src0)
         src["n"] = n_ext
-        if src["op"] == "carrier":
-            # forward extension: the same PRBS, `lead_ui` symbols earlier in the record
+        history = dc = None
+        if stream:
+            sym, history, dc = _lead_history(src0, n_ui, lead_ui, tail_ui)
+            if soft and history != "true":
+                return None, "the symbols before the record could not be recovered"
+            src = {k: v for k, v in src0.items()
+                   if k in ("tr_frac", "causal", "jitter", "_unit", "_prov")}
+            src.update(op="symbols", symbols=list(sym), n=n_ext)
+            src["jitter"] = _scaled_jitter(src0, n_ui, n_ui + lead_ui + tail_ui, ui0=lead_ui)
+            if src["jitter"] is None:
+                del src["jitter"]
+        elif src0["op"] == "carrier":
+            # an analog carrier asked for explicitly: the record is extended forward, as before
             src["n_ui"] = n_ui + lead_ui + tail_ui
-        else:
-            # an explicit stream repeats, so its own tail is its history: a cyclic prefix/suffix.
-            # A NAMED PATTERN is resolved to its symbols first and then gets exactly this
-            # treatment -- the pattern route inherits the assumption rather than inventing a
-            # second one. The assumption is that the sequence repeats inside the record; when it
-            # does not (a record shorter than the period), the cyclic prefix is not the true
-            # history. For a shift-register pattern the true history is available instead: pass
-            # `phase=` to start the generator earlier.
-            sym = _source_symbols(src)
-            j = np.arange(-lead_ui, n_ui + tail_ui)
-            src["symbols"] = list(sym[j % n_ui])
         ops = [src] + [dict(o) for o in self.ops[1:]]
+        for o in ops[1:]:
+            if o["op"] in _LEAD_ANCHORED:
+                o["_k0"] = L          # its phase is counted from the window's first sample
         import dataclasses
         grid = None if self.grid is None else dataclasses.replace(self.grid, n=n_ext)
         return LeadPlan(lead=L, tail=T, lead_ui=lead_ui, tail_ui=tail_ui, measured=meas,
                         floor=floor, n=n, n_ui=n_ui, n_ext=n_ext, quantum=quantum, ops=ops,
-                        grid=grid)
+                        grid=grid, history=history, dc=dc,
+                        pad=quantum if stream else 0), None
+
+    def _lead_refusal(self):
+        """Why this chain cannot be rendered with a lead-in BY DEFAULT, or None when it can. The
+        default is narrower than an explicit request: it renders only history it KNOWS (a pattern
+        carrier whose preceding symbols are recoverable) on a chain whose guard it can MEASURE
+        (one that stays real-valued), and never invents either."""
+        if not self.ops:
+            return "no source"
+        src = self.ops[0]
+        if src["op"] in ("symbols", "coded"):
+            return ("the source is an explicit symbol stream, whose history is not known -- "
+                    "with_lead_in() renders it as repeating (its own tail as its history)")
+        if not _is_data_carrier(src):
+            return (f"the source is {src['op']}({src.get('kind', '')!r}), whose timing is counted "
+                    f"from the record's start; only a pattern's history is rendered by default "
+                    f"(an explicit with_lead_in() still applies to an analog carrier)")
+        if self.within is not None:
+            return "a chain inside a multi-channel record is rendered on that record's grid"
+        try:
+            n, n_ui, _, _ = _lead_source_geometry(self.ops, self.grid)
+            if self.grid is not None and getattr(self.grid, "segments", None):
+                return "a segmented grid's anchors are counted from the record's start"
+            _lead_check_ops(self.ops)
+            doms = DOMAIN.trace(self.ops, self.grid)
+        except ValueError as e:
+            return str(e)
+        if any(d[0] != DOMAIN.REAL for d in doms):
+            return ("the chain leaves the real domain, and the guard is measured on a real "
+                    "record -- size an I/Q or optical chain's lead-in explicitly")
+        if not _history_known(src, n_ui):
+            return (f"the symbols before the record cannot be recovered for pattern "
+                    f"{src.get('pattern')!r}; with_lead_in() renders the window's own "
+                    f"continuation instead")
+        return None
 
     def rendered_lead(self, streams=None):
         """``(x_extended, plan)`` — the WHOLE lead-in render, guard included, and the plan that
@@ -3965,24 +4433,37 @@ class Signal:
         for it -- and range nothing to it."""
         plan = self.lead_plan()
         if plan is None:
-            return self._run(streams), None
+            return self._run(streams, _top=True), None
         if streams is not None:
             self = TOL.redrawn(self, streams)     # as `_run` does; the plan is the sibling's
             plan = self.lead_plan()
         return self._run(streams, _extended=True, _plan=plan), plan
 
     def _run(self, streams=None, collect_events=False, _extended=False, _plan=None, _x=None,
-             _events=(), _carrier=None, _delay_s=0.0):
+             _events=(), _carrier=None, _delay_s=0.0, _top=False):
+        # `_top` is set only by the PUBLIC renders (`waveform`, `realize`, `rendered_lead`): the
+        # default RUNNING lead-in applies to a record, never to a chain rendered inside another
+        # one (a sub-chain, a channel, a segment), which keeps that chain's own grid.
         # `_delay_s` delays the SOURCE's output (op 0) by a fraction of a sample: where a
         # `ws.Segments` occurrence falls between the scope's samples (`wfmsynth.segments`)
         from .events import EventList
         if streams is not None and _plan is None:
             self = TOL.redrawn(self, streams)     # a re-rolled unit/* role is a sibling record
         st = streams if streams is not None else self._streams(collect_events)
-        plan = _plan if _plan is not None else self.lead_plan()
+        if _plan is not None:
+            plan = _plan
+        elif (_top or getattr(self, "_record", False)
+              or (self.lead_in != RUNNING and self._lead_explicit())):
+            plan = self.lead_plan()
+        else:
+            plan = None
         ops = self.ops if plan is None else plan.ops
         grid = self.grid if plan is None else plan.grid
         win = None if plan is None else plan.window
+        if plan is not None:
+            st = _WindowedStreams(st, plan)     # the window draws what the record without history draws
+            if self.ops[0]["op"] == "carrier" and plan.ops[0]["op"] == "symbols":
+                _warn_default_n_ui(self.ops[0], self.grid)   # the carrier op it replaced would have
         x = _x                                  # a shared chain applied by `use` starts from one
         # `_events` are those already on the waveform `_x` arrives with, so that an op here
         # which re-times events (a `trigger`) moves or drops them with its own
@@ -4024,12 +4505,28 @@ class Signal:
                 x = _EXEC[name](x, op, st, now, i)
             elif name == "use":                # a stage it names acts in the domain reached
                 x = CH.use(x, op["name"], st, dom=was[0], carrier=was[1])
+            elif win is not None and name == "events":
+                x = _events_on_window(x, op, st, grid, i, win, sink)
+            elif win is not None and name == "acquire":
+                # the stored record IS the window: sampled from the window's first instant, with
+                # the front end run over the history ahead of it
+                if sink:
+                    from .stages import window_events
+                    sink[:] = window_events(sink, win, grid.fs)
+                x = _op_acquire(x, op, st, grid, i, t0_samples=win.start, win=win)
+                win = None                       # already delivered; nothing left to slice
             elif collect_events and name == "events":
                 x = _op_events(x, op, st, grid, i, sink=sink)
             elif win is not None and name in _LEAD_WINDOW_RANGED:
                 x = _EXEC[name](x, op, st, grid, i, win=win)   # range the vertical to the window
             else:
                 x = _EXEC[name](x, op, st, grid, i)
+            if i == 0 and plan is not None and plan.pad:
+                x = np.array(x, copy=True)             # the line's DC, ahead of the history
+                if plan.lead:
+                    x[:plan.pad] = plan.dc
+                if plan.tail:
+                    x[-plan.pad:] = plan.dc
             if i == 0 and _delay_s:
                 from . import joins as JN
                 x = JN.delay(x, _delay_s, grid.fs, fc_hz=getattr(grid, "fc_hz", None))
@@ -4064,7 +4561,7 @@ class Signal:
         """Execute the recipe -> samples. Deterministic given (seed, ops, grid). Pass a
         `Streams` (e.g. from `Streams(seed).reroll(...)`) to re-roll selected factors
         while holding all others bit-identical — `contrast()` wraps the common case."""
-        return self._run(streams)
+        return self._run(streams, _top=True)
 
     def stored_grid(self, x):
         """The `Grid` that describes what `waveform()` actually RETURNED, which is not always
@@ -4101,7 +4598,7 @@ class Signal:
     def realize(self, streams=None):
         """One-pass ``(waveform, EventList)`` — use this when an external segmenter
         needs both the samples and the realized event times."""
-        return self._run(streams, collect_events=True)
+        return self._run(streams, collect_events=True, _top=True)
 
     def event_list(self, streams=None):
         """Realized events (sample / UI / seconds) for every ``.events()`` op."""
@@ -4205,9 +4702,15 @@ class Signal:
         self._alone("recipe()", "The recipe that reproduces it is the record's: rec.recipe().")
         r = {"wfmsynth_version": __version__, "seed": int(self.seed),
              "ops": [dict(o) for o in self.ops]}
-        # only when a lead-in is actually set, so an existing recipe's JSON -- and therefore its
-        # sha256 content address -- is byte-identical to what it was before the lead-in existed
-        if self.lead_in:
+        # The RESOLVED lead-in, and only when there is one: the default is stored as "running"
+        # when this chain takes a lead-in and not at all when it does not, so a recipe without
+        # the key always means "no lead-in" -- which is what every recipe written before 0.49
+        # means, and why those replay (and hash) exactly as they did. "running" replays through
+        # the same default path, so a replay says exactly what the original render said.
+        if self.lead_in == RUNNING:
+            if self._lead_refusal() is None:
+                r["lead_in"] = RUNNING
+        elif self.lead_in:
             r["lead_in"] = self.lead_in
         if self.lead_out is not None:
             r["lead_out"] = self.lead_out
@@ -4282,7 +4785,11 @@ class Signal:
         ops = TOL.resolve_ops([dict(o) for o in r["ops"]], r["seed"])
         for o in ops:                       # the same gate the builders go through: a recipe
             OPKEYS.check(o.get("op"), o)    # carrying a dead parameter says what it is not
-        _warn_on_numeric_drift(r.get("wfmsynth_version"), ops)
+        # a recipe that ASKED for a guard before 0.49 renders a different one now; "running"
+        # cannot appear in a recipe that old, so it is no evidence of drift
+        asked = r.get("lead_in") not in (None, 0, RUNNING) or bool(r.get("lead_out"))
+        _warn_on_numeric_drift(r.get("wfmsynth_version"), ops,
+                               extra=("lead_in",) if asked else ())
         if ops:                             # a hand-written recipe may leave the domain to
             s.grid = DOMAIN.follow(s.grid, ops[0])        # its source, as a builder may
         s.ops = ops
@@ -4400,6 +4907,15 @@ NUMERIC_CHANGES += (
      "about 2e5 eps of the record's peak at 70 000 samples (4e-11 for a record near 4), and by "
      "a few eps where the fraction is a dyadic one (0.25, 0.5). A whole-sample delay and a "
      "signal-valued `by` are bit-identical."),
+    # Keyed on the recipe's own `lead_in`/`lead_out`, not on an op: a recipe WITHOUT them means
+    # "no lead-in" now as it always did, and replays bit for bit.
+    ("0.49.0", "lead_in",
+     "a recipe that asked for a lead-in renders it differently (#109). A carrier's guard now holds "
+     "the symbols that PRECEDED the window instead of extending the pattern forward, so the "
+     "window holds the same symbols as the record without a lead-in (before, it held "
+     "symbols[lead_ui:]); the guard opens and closes at the pattern's DC level; an 'auto' guard "
+     "after the record is only as long as the chain reaches forward; and `Jitter.f_pj` keeps its "
+     "physical frequency. Render with 0.48.x to reproduce the original record."),
 )
 
 
@@ -4458,7 +4974,7 @@ def _ops_present(ops):
     return present
 
 
-def _warn_on_numeric_drift(recipe_version, ops):
+def _warn_on_numeric_drift(recipe_version, ops, extra=()):
     """Warn when a recipe predates a change to the numerics of an op it contains.
 
     Silent when the recipe records no version -- recipes predating the field are not evidence of
@@ -4468,7 +4984,7 @@ def _warn_on_numeric_drift(recipe_version, ops):
     have = _version_tuple(recipe_version)
     if have is None:
         return
-    present = _ops_present(ops)
+    present = _ops_present(ops) | set(extra)
     running = _version_tuple(__version__)
     for changed_in, op, what in NUMERIC_CHANGES:
         # a build older than the change cannot have rendered it differently: an entry for a

@@ -545,7 +545,8 @@ def test_a_single_signal_triggers_on_a_sub_chain_too():
            .trigger(on=clock, pre_s=1 / G.baud, post_s=3 / G.baud, level=0.0))
     x, ev = sig.realize()
     (e,) = [e for e in ev if e.kind == "trigger"]
-    long = Signal(seed=1, grid=G).carrier("nrz", n_ui=N_UI, seed=2).waveform()
+    # a triggered chain renders without history (#110), so the long render it cuts is too
+    long = Signal(seed=1, grid=G).carrier("nrz", n_ui=N_UI, seed=2).with_lead_in(0).waveform()
     assert np.array_equal(x, long[e.params["start"]:e.params["start"] + len(x)])
     edge = e.params["timestamp_s"] * G.fs         # the clock's first rising edge after pre_s
     assert abs(edge - 4 * SPB) < 1.0, edge        # one clock period = 4 UI

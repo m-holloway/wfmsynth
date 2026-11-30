@@ -82,7 +82,7 @@ def _ops_of(v, name, rec):
     if isinstance(v, dict) and set(v) == {"ops"}:
         v = v["ops"]
     if isinstance(v, Signal):
-        if v.lead_in or v.lead_out is not None:
+        if v._lead_explicit():
             raise ValueError(f"{who} is a Signal with a lead-in, which lengthens one chain's "
                              f"render and not the others'. Drop the lead-in.")
         if v.seed not in (0, rec.seed):

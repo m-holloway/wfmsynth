@@ -18,7 +18,9 @@ any document of the shape below.
 `records` may be omitted and the top level be the id -> record mapping itself. `grid`, `seed`,
 `lead_in`, `lead_out` and `values_sha256` are each optional; an absent key means the kernel's
 own default, which is deliberate — restating a default here would freeze today's value into
-every record this tool touches.
+every record this tool touches. The one exception is `lead_in`: an absent one means NO history
+(the link switching on at sample 0), which is what every recipe written before 0.49 means and
+what `Signal.recipe()` still writes for a record without one.
 
 THE CHAIN, AND WHERE EACH OP SITS IN IT
 ---------------------------------------
@@ -230,9 +232,11 @@ def render(record):
     grid = _grid(record.get("grid"))
     if grid is not None:
         kw["grid"] = grid
-    for k in ("seed", "lead_in", "lead_out"):
+    for k in ("seed", "lead_out"):
         if k in record and record[k] is not None:
             kw[k] = record[k]
+    # Absent means none, NOT the 0.49 default: a recipe records the history it was rendered with
+    kw["lead_in"] = record.get("lead_in") or 0
     sig = ws.Signal(**kw)
     sig.ops = [dict(o) for o in record["ops"]]
     return sig.waveform()

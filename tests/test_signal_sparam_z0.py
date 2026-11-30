@@ -26,10 +26,10 @@ def _write_2port(tmp_path, z0=50.0, n=201, fmax=40e9):
 def test_signal_sparam_forwards_z0_to_touchstone_channel(tmp_path):
     path = _write_2port(tmp_path, z0=50.0)
     g = Grid(fs=80e9, n=2048)
-    x = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    x = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
          .sparam(path=path, z0=100.0)).waveform()
     direct = SP.touchstone_channel(
-        (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)).waveform(),
+        (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)).waveform(),
         path, grid=g, z0=100.0)
     assert np.array_equal(x, direct)
 
@@ -37,9 +37,9 @@ def test_signal_sparam_forwards_z0_to_touchstone_channel(tmp_path):
 def test_signal_sparam_z0_actually_changes_the_rendered_waveform(tmp_path):
     path = _write_2port(tmp_path, z0=50.0)
     g = Grid(fs=80e9, n=2048)
-    native = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    native = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
               .sparam(path=path)).waveform()
-    renorm = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    renorm = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
               .sparam(path=path, z0=100.0)).waveform()
     assert not np.array_equal(native, renorm)
 
@@ -47,7 +47,7 @@ def test_signal_sparam_z0_actually_changes_the_rendered_waveform(tmp_path):
 def test_signal_sparam_z0_round_trips_through_the_recipe(tmp_path):
     path = _write_2port(tmp_path, z0=50.0)
     g = Grid(fs=80e9, n=2048)
-    sig = (Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True)
+    sig = (Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True)
            .sparam(path=path, z0=75.0))
     x = sig.waveform()
     x2 = Signal.from_recipe(sig.recipe()).waveform()
@@ -59,7 +59,7 @@ def test_signal_sparam_without_z0_is_unchanged():
     """The compatibility bar the issue states explicitly: omitting z0 behaves exactly as
     before -- no z0 key even reaches touchstone_channel's call."""
     g = Grid(fs=80e9, n=2048)
-    sig = Signal(seed=1, grid=g).carrier("nrz", n_ui=64, causal=True).sparam(
+    sig = Signal(seed=1, grid=g, lead_in=0).carrier("nrz", n_ui=64, causal=True).sparam(
         freqs=np.linspace(1e6, 40e9, 201),
         s21=10 ** (-(0.02 * np.sqrt(np.linspace(1e6, 40e9, 201) / 1e9)) / 20))
     x = sig.waveform()

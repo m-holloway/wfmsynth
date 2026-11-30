@@ -167,6 +167,22 @@ not.
   The ends are held exactly as before. A whole-sample delay and a signal-valued `by` are
   bit-identical. The entry is keyed on `delay` and warns a recipe stamped before 0.48.1.
 
+- **0.49.0, a record is a window on a running link (#109).** By default a chain from a pattern
+  carrier is rendered with a measured stretch of its own history ahead of the record, so its
+  head is no longer the link switching on (on a 12 dB, 16 GBd PRBS7 link the first pattern
+  repeat moved from 491 mV off the later ones to 0.016 mV). **A recipe without a `lead_in` key
+  means no history and replays byte for byte**, so every recipe written before 0.49 is
+  unaffected and nothing warns. What is new is what a *newly built* chain renders, and its
+  recipe gains `"lead_in": "running"`; `with_lead_in(0)` builds the 0.48 record and recipe
+  exactly. A recipe that *asked* for a lead-in before 0.49 renders differently: the guard now
+  holds the symbols that preceded the window instead of extending the pattern forward (so the
+  window holds the same symbols as without a lead-in), it opens at the pattern's DC level, an
+  `"auto"` tail covers only the chain's forward reach, `Jitter.f_pj` keeps its physical
+  frequency and phase, and per-sample noise in the window is the record's own draw. That entry
+  is keyed on `lead_in` (the recipe's own key, not an op) and warns a recipe stamped before 0.49.
+  Replaying by building a `Signal` and assigning ops, rather than `Signal.from_recipe`, takes the
+  default unless told otherwise: pass `lead_in=recipe.get("lead_in", 0)`.
+
 - **0.48.0, `nrz`, `pam<N>`, `symbols` and `coded` carriers.** Each symbol edge is at its own
   time to a fraction of a sample, not on a whole one. A record whose samples per UI is not a
   whole number had up to one sample of sawtooth timing error that was the grid's (14.43 ps rms

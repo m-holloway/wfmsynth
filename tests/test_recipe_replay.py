@@ -61,6 +61,8 @@ def _signal():
 def _record(sig, digest=True):
     r = sig.recipe()
     rec = {"ops": r["ops"], "grid": r["grid"], "seed": r["seed"]}
+    # the history the record was rendered with travels with it: absent means none (#109)
+    rec.update({k: r[k] for k in ("lead_in", "lead_out") if k in r})
     if digest:
         rec["values_sha256"] = R.values_digest(sig.waveform())
     return rec

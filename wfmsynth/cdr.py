@@ -37,15 +37,19 @@ def _transfer(loop_bw, order, damping):
     raise ValueError(f"order must be 1 or 2 (got {order!r})")
 
 
-def ssc_phase(n, fs, f_ssc=32e3, spread=0.005, profile="down"):
+def ssc_phase(n, fs, f_ssc=32e3, spread=0.005, profile="down", k0=0):
     """Spread-spectrum-clocking timing phase: the cumulative clock-timing deviation (in
     SAMPLES) from a triangular ~``f_ssc`` modulation of the clock frequency. SSC is
     near-universal across high-speed serial standards for EMI, and it is a large low-frequency
     wander that a CDR must track. ``spread`` is the fractional frequency deviation (e.g.
     0.005 = 0.5%); ``profile`` is 'down' (0..−spread, the common case), 'up' (0..+spread) or
     'center' (−spread..+spread). Feed to a carrier as jitter, or use `apply_ssc` to warp a
-    waveform."""
-    k = np.arange(int(n))
+    waveform.
+
+    `k0` is the sample the modulation is counted from: samples before it are the clock's history
+    (a lead-in), and from `k0` on the phase is exactly what a record starting there would get."""
+    k0 = int(k0)
+    k = np.arange(int(n)) - k0
     tri = 1.0 - np.abs(2.0 * ((k * f_ssc / fs) % 1.0) - 1.0)     # 0..1..0 triangle, period 1/f_ssc
     if profile == "down":
         dfrac = -spread * tri
@@ -55,16 +59,17 @@ def ssc_phase(n, fs, f_ssc=32e3, spread=0.005, profile="down"):
         dfrac = spread * (2.0 * tri - 1.0)
     else:
         raise ValueError(f"unknown SSC profile {profile!r} (use 'down', 'up' or 'center')")
-    return np.cumsum(dfrac)
+    cum = np.cumsum(dfrac)
+    return cum - cum[k0 - 1] if 0 < k0 <= len(cum) else cum
 
 
-def apply_ssc(x, fs, f_ssc=32e3, spread=0.005, profile="down"):
+def apply_ssc(x, fs, f_ssc=32e3, spread=0.005, profile="down", k0=0):
     """Embed spread-spectrum clocking in a waveform by warping its time base onto the
     SSC-modulated clock. Spreads the spectrum (the point of SSC) and adds the low-frequency
     wander a downstream CDR has to track."""
     x = np.asarray(x, float)
     n = len(x)
-    cum = ssc_phase(n, fs, f_ssc, spread, profile)
+    cum = ssc_phase(n, fs, f_ssc, spread, profile, k0=k0)
     return np.interp(np.arange(n) - cum, np.arange(n), x, left=x[0], right=x[-1])
 
 
@@ -104,7 +109,8 @@ def apply_phase(x, phase_samples):
     return np.interp(idx - np.asarray(phase_samples, float), idx, x, left=x[0], right=x[-1])
 
 
-def timing_source(n, grid, ssc=None, pj=None, wander=None, rj_ps=0.0, phase_noise=None, rng=None):
+def timing_source(n, grid, ssc=None, pj=None, wander=None, rj_ps=0.0, phase_noise=None, rng=None,
+                  k0=0):
     """Compose a per-sample timing-phase deviation (in SAMPLES) by summing named sources into
     one sequence — the enabler for realistic COMBINED jitter feeding a carrier (`apply_phase`)
     or the CDR (`recover_clock`). Today jitter is parametric Rj/Pj/DCD only; this lets any mix
@@ -115,12 +121,14 @@ def timing_source(n, grid, ssc=None, pj=None, wander=None, rj_ps=0.0, phase_nois
       wander       dict(amp_ps, f_hz)            -> low-frequency wander
       rj_ps        gaussian random jitter, 1-sigma in ps
       phase_noise  dict(rms_ps, slope)           -> colored random jitter (1/f**(slope/2))
+
+    `k0` is the sample the deterministic sources' phase is counted from (see `ssc_phase`).
     """
-    t = np.arange(int(n)) / grid.fs
+    t = (np.arange(int(n)) - int(k0)) / grid.fs
     ph = np.zeros(int(n))
     if ssc:
         ph += ssc_phase(n, grid.fs, ssc.get("f_ssc", 32e3), ssc.get("spread", 0.005),
-                        ssc.get("profile", "down"))
+                        ssc.get("profile", "down"), k0=k0)
     if pj:
         ph += (pj["amp_ps"] * 1e-12 * grid.fs) * np.sin(2 * np.pi * pj["f_hz"] * t)
     if wander:
