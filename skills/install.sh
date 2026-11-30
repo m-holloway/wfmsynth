@@ -11,6 +11,7 @@
 set -euo pipefail
 
 SKILL_NAME="wfmsynth"
+EXTRA_FILES="REFERENCE.md GUIDE.md TRAPS.md"   # read on demand; they travel with SKILL.md
 RAW_BASE="https://raw.githubusercontent.com/m-holloway/wfmsynth/main/.claude/skills"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")"
 SRC="${HERE:+$HERE/../.claude/skills/$SKILL_NAME/SKILL.md}"
@@ -39,7 +40,9 @@ if [ -z "$SRC" ] || [ ! -f "$SRC" ]; then
   command -v curl >/dev/null || { echo "no local skill file and no curl to fetch one" >&2; exit 1; }
   TMP="$(mktemp -d)"
   curl -fsSL "$RAW_BASE/$SKILL_NAME/SKILL.md" -o "$TMP/SKILL.md"
-  curl -fsSL "$RAW_BASE/$SKILL_NAME/REFERENCE.md" -o "$TMP/REFERENCE.md"
+  for f in $EXTRA_FILES; do
+    curl -fsSL "$RAW_BASE/$SKILL_NAME/$f" -o "$TMP/$f"
+  done
   SRC="$TMP/SKILL.md"
   echo "source: published copy (no local clone found)"
 else
@@ -87,15 +90,21 @@ fi
 for t in "${TARGETS[@]}"; do
   dest="$t/$SKILL_NAME"
   mkdir -p "$dest"
-  # SKILL.md is what the agent loads; REFERENCE.md is what it reads on demand, so both travel.
-  ref="$(dirname "$SRC")/REFERENCE.md"
-  if [ -f "$dest/SKILL.md" ] && cmp -s "$SRC" "$dest/SKILL.md" \
-     && { [ ! -f "$ref" ] || cmp -s "$ref" "$dest/REFERENCE.md"; }; then
+  # SKILL.md is what the agent loads; the others are what it reads on demand, so all travel.
+  src_dir="$(dirname "$SRC")"
+  same=1
+  if ! cmp -s "$SRC" "$dest/SKILL.md" 2>/dev/null; then same=0; fi
+  for f in $EXTRA_FILES; do
+    if [ -f "$src_dir/$f" ] && ! cmp -s "$src_dir/$f" "$dest/$f" 2>/dev/null; then same=0; fi
+  done
+  if [ "$same" = 1 ]; then
     echo "unchanged  $dest (version ${SRC_V:-unknown})"
   else
     prev="$(version_of "$dest/SKILL.md")"
     cp "$SRC" "$dest/SKILL.md"
-    [ -f "$ref" ] && cp "$ref" "$dest/REFERENCE.md"
+    for f in $EXTRA_FILES; do
+      if [ -f "$src_dir/$f" ]; then cp "$src_dir/$f" "$dest/$f"; fi
+    done
     if [ -n "$prev" ]; then echo "updated    $dest ($prev -> ${SRC_V:-unknown})"
     else echo "installed  $dest (version ${SRC_V:-unknown})"; fi
   fi

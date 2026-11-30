@@ -84,7 +84,7 @@ sources, `capture()` starts a chain from a real file, and `probe()`/`open_drain(
 take a fuller instrument/bus pack (compensation, ground-lead ring, termination, AC coupling,
 overload recovery; a wired-AND second sink; a pass-FET/analog switch; AM/FM/PM modulation via
 `modulate()`) — every one of them the same op-chain, no second builder. See
-`.claude/skills/wfmsynth/SKILL.md` and `REFERENCE.md`.
+`.claude/skills/wfmsynth/` (`SKILL.md` indexes `GUIDE.md`, `TRAPS.md` and `REFERENCE.md`).
 """
 def _read_version(package_file=__file__):
     """The single source is `pyproject.toml`'s `version =`. GitHub #54: `__version__` and
