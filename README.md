@@ -91,9 +91,9 @@ Run [`examples/quickstart.py`](examples/quickstart.py) for a guided first exampl
 ## Working with an agent
 
 `.claude/skills/wfmsynth/SKILL.md` is an installable skill for Claude Code and other agent CLIs.
-It carries the op chain and its ordering rules, the two numbers that decide whether a record means
-anything, and the list of things that fail silently; `REFERENCE.md` beside it holds the worked
-examples for sizing, the instrument, recipes and digests, the pattern registry, and export to HDF5
+It is a short index read on every use: the two rules that decide whether a record means anything,
+and where to read next. Beside it, `TRAPS.md` lists the things that fail silently, `GUIDE.md`
+carries the op chain and its ordering rules, and `REFERENCE.md` holds the worked examples for sizing, the instrument, recipes and digests, the pattern registry, and export to HDF5
 or Zarr.
 
 The skill lives at `.claude/skills/wfmsynth/`, so an agent working inside a clone of this

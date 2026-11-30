@@ -12,6 +12,18 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
+## Unreleased
+
+- **Skill (#107), version 15:** the agent skill is a rolodex. Its `description` is 40 words (was
+  152, and it sits in context on every message) and `SKILL.md` is about 200 words (was 4,200,
+  loaded on every trigger): the two rules that decide whether a record means anything, a table
+  of need -> file, a must-read set of traps, and a map from each area to its trap numbers. The
+  old text moved verbatim to `TRAPS.md` (the 48 numbered traps) and `GUIDE.md` (the shape, chains
+  that meet, staying current). `skills/install.sh` and the PowerShell commands carry all four
+  files. `tests/test_skill_files.py` enforces the word budgets, that every file and command
+  `SKILL.md` names exists, that every trap is in the area map exactly once, and that no line of
+  the version-14 text was lost. No library code changed.
+
 ## 0.48.1 — 2026-11-13
 
 - **Fixed (#104):** `delay(by=<a constant>)` that is not a whole number of samples is one fixed
