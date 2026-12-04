@@ -807,13 +807,17 @@ def _ui_slice(n, ev):
     return ev.span(n)
 
 
-def _edge_amp(x, ev, default_frac):
+def _edge_amp(span, ev, default_frac):
+    """An event's amplitude: its own `amp`, or its severity times a fraction of `span`, the
+    reference record's peak-to-peak (+1e-12). `apply_events` measures `span` ONCE: every event
+    in a call is sized against the same unmodified record, so measuring it per event was the
+    same number recomputed, at O(events x n) (#70)."""
     if "amp" in ev.params:
         return float(ev.params["amp"])
-    return ev.severity * default_frac * (np.ptp(x) + 1e-12)
+    return ev.severity * default_frac * span
 
 
-def _f0_tau(ev, grid, x):
+def _f0_tau(ev, grid):
     dt = _dt(grid)
     if "f0_hz" in ev.params:
         f0 = float(ev.params["f0_hz"])
@@ -845,10 +849,10 @@ def _add_kernel(y, ev, kern):
     ev.width = hi - t0
 
 
-def _apply_ring_family(y, ev, grid, x0):
-    f0, tau, dt = _f0_tau(ev, grid, x0)
+def _apply_ring_family(y, ev, grid, span):
+    f0, tau, dt = _f0_tau(ev, grid)
     kind = ev.kind
-    amp = _edge_amp(x0, ev, 0.25 if kind != "nonmonotonic" else 0.35)
+    amp = _edge_amp(span, ev, 0.25 if kind != "nonmonotonic" else 0.35)
     direc = ev.direction if ev.direction else 1.0
     if kind == "undershoot":
         direc = -direc
@@ -869,9 +873,9 @@ def _apply_ring_family(y, ev, grid, x0):
     _add_kernel(y, ev, kern)
 
 
-def _apply_glitch(y, ev, grid, x0):
+def _apply_glitch(y, ev, grid, span):
     dt = _dt(grid)
-    amp = _edge_amp(x0, ev, 0.45)
+    amp = _edge_amp(span, ev, 0.45)
     pol = ev.params.get("polarity", ev.direction if ev.direction else 1.0)
     pol = float(pol) if pol else 1.0
     if "width" in ev.params:
@@ -889,7 +893,7 @@ def _apply_glitch(y, ev, grid, x0):
     _add_kernel(y, ev, pol * amp * g)
 
 
-def _apply_runt(y, ev, grid, x0):
+def _apply_runt(y, ev, grid, span):
     n = len(y)
     lo, hi = _ui_slice(n, ev)
     if hi <= lo:
@@ -910,7 +914,7 @@ def _apply_runt(y, ev, grid, x0):
     ev.width = hi - lo
 
 
-def _apply_droop(y, ev, grid, x0):
+def _apply_droop(y, ev, grid, span):
     n = len(y)
     lo, hi = ev.span(n)
     if ev.ui is not None and ev.width:
@@ -937,7 +941,20 @@ def _apply_droop(y, ev, grid, x0):
     ev.width = hi - lo
 
 
-def _apply_slow_edge(y, ev, grid, x0):
+def _stretch(y, t0, factor, lo, hi):
+    """``y`` read at ``t0 + (k - t0) / factor`` for ``k`` in ``[lo, hi)``: the edge slowed by
+    `factor` about ``t0``. Interpolated over only the samples those positions can reach -- the
+    whole record here made every event O(n), and many slowed edges on a long record
+    O(events x n) (#66: 130 s -> 1.4 s on 50 k edges of 4.9 M samples). Bit-identical to the
+    whole-record read: a position below 0 or past n-1 still reads y[0] / y[-1], because the
+    window then starts at 0 / ends at n."""
+    pos = t0 + (np.arange(lo, hi, dtype=float) - t0) / factor
+    a = max(0, int(np.floor(pos.min())) - 1)
+    b = min(len(y), int(np.ceil(pos.max())) + 2)
+    return np.interp(pos, np.arange(a, b, dtype=float), y[a:b], left=y[0], right=y[-1])
+
+
+def _apply_slow_edge(y, ev, grid, span):
     n = len(y)
     factor = float(ev.params.get("tr_factor", 1.0 + 3.0 * ev.severity))
     if ev.params.get("_n_ui"):
@@ -959,14 +976,16 @@ def _apply_slow_edge(y, ev, grid, x0):
             t0 = lo_s + int(np.argmax(np.abs(g)))
             ev.sample = t0
     lo, hi = max(0, t0 - half), min(n, t0 + half)
-    idx = np.arange(lo, hi, dtype=float)
-    stretched = np.interp(t0 + (idx - t0) / factor, np.arange(n), y, left=y[0], right=y[-1])
+    if hi <= lo:
+        ev.width = 0
+        return
+    stretched = _stretch(y, t0, factor, lo, hi)
     w = np.hanning(hi - lo)
     y[lo:hi] = y[lo:hi] * (1.0 - w) + stretched * w
     ev.width = hi - lo
 
 
-def _apply_clamped_exp(y, ev, grid, x0):
+def _apply_clamped_exp(y, ev, grid, span):
     """A rail transient: single-pole exponential from the local baseline toward
     ``baseline + direction*amp``, CLAMPED at ``v_clamp`` if given, with time constant
     ``tau_s``. This is the generic behavioural shape behind load-dump / ESD / supply-glitch
@@ -980,7 +999,7 @@ def _apply_clamped_exp(y, ev, grid, x0):
         ev.width = 0
         return
     tau = max(float(ev.params.get("tau_s", 1e-6)), dt)
-    amp = _edge_amp(x0, ev, 0.5)
+    amp = _edge_amp(span, ev, 0.5)
     pol = ev.params.get("polarity", ev.direction if ev.direction else 1.0)
     direc = float(pol) if pol else 1.0
     if "width" in ev.params:
@@ -1021,11 +1040,12 @@ def apply_events(x, events, grid=None):
     evs.n = len(x)
     if evs.grid is None:
         evs.grid = grid
+    span = float(np.ptp(x)) + 1e-12 if len(x) else 1e-12   # the reference's, once (#70)
     for ev in evs.events:
         fn = _APPLY.get(ev.kind)
         if fn is None:
             raise ValueError(f"unknown kind {ev.kind!r}")
-        fn(y, ev, grid, x)
+        fn(y, ev, grid, span)
     mask = evs.mask()
     # exact identity outside support (mask uses post-apply widths)
     out = x.copy()

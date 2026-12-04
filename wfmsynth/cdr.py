@@ -38,8 +38,12 @@ def _transfer(loop_bw, order, damping):
 
 
 def ssc_phase(n, fs, f_ssc=32e3, spread=0.005, profile="down", k0=0):
-    """Spread-spectrum-clocking timing phase: the cumulative clock-timing deviation (in
-    SAMPLES) from a triangular ~``f_ssc`` modulation of the clock frequency. SSC is
+    """Spread-spectrum-clocking timing phase: the clock's accumulated phase ADVANCE (in
+    SAMPLES) from a triangular ~``f_ssc`` modulation of the clock frequency -- the running sum
+    of the fractional frequency deviation, so its first difference IS that deviation and a
+    down spread is negative: the clock falls behind. As a timing DISPLACEMENT -- the delay
+    `apply_phase` and `timing_source` take, positive = later -- it is the negative of this
+    (#71: it used to be applied as a displacement directly, so 'down' sped the clock up). SSC is
     near-universal across high-speed serial standards for EMI, and it is a large low-frequency
     wander that a CDR must track. ``spread`` is the fractional frequency deviation (e.g.
     0.005 = 0.5%); ``profile`` is 'down' (0..−spread, the common case), 'up' (0..+spread) or
@@ -70,7 +74,9 @@ def apply_ssc(x, fs, f_ssc=32e3, spread=0.005, profile="down", k0=0):
     x = np.asarray(x, float)
     n = len(x)
     cum = ssc_phase(n, fs, f_ssc, spread, profile, k0=k0)
-    return np.interp(np.arange(n) - cum, np.arange(n), x, left=x[0], right=x[-1])
+    # an advance of `cum` samples reads the waveform `cum` samples later: a down spread (cum
+    # falling) reads it ever earlier, so its edges arrive late and the clock is slow (#71)
+    return np.interp(np.arange(n) + cum, np.arange(n), x, left=x[0], right=x[-1])
 
 
 def recover_and_fold(x, grid, n_blocks=16, levels=4, defn="contour"):
@@ -127,7 +133,7 @@ def timing_source(n, grid, ssc=None, pj=None, wander=None, rj_ps=0.0, phase_nois
     t = (np.arange(int(n)) - int(k0)) / grid.fs
     ph = np.zeros(int(n))
     if ssc:
-        ph += ssc_phase(n, grid.fs, ssc.get("f_ssc", 32e3), ssc.get("spread", 0.005),
+        ph -= ssc_phase(n, grid.fs, ssc.get("f_ssc", 32e3), ssc.get("spread", 0.005),
                         ssc.get("profile", "down"), k0=k0)
     if pj:
         ph += (pj["amp_ps"] * 1e-12 * grid.fs) * np.sin(2 * np.pi * pj["f_hz"] * t)

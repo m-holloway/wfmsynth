@@ -343,7 +343,9 @@ def _e2e_ser(y, tx, grid, **params):
     best = 1.0
     for lag in range(-4, 5):                    # a channel and a CDR both shift the symbol index
         a, b = dec[max(0, lag):], tx[max(0, -lag):]
-        m = min(len(a), len(b))
+        # a down spread SLOWS the clock (#71), so the record ends a couple of UI before the
+        # pattern does and its last symbol is cut: the final 8 decisions are not compared
+        m = min(len(a), len(b)) - 8
         if m > 1000:
             best = min(best, float(np.mean(a[:m] != b[:m])))
     return best

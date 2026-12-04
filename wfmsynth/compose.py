@@ -1281,14 +1281,40 @@ def _dcd_displacement(x, spb, dcd_samples, threshold=None, plateau_ui=0.25):
     # the crossing position, from a local CUBIC through four samples (t as a cubic in level).
     # A straight-line read is 12x worse HERE, not just in the measurement: it mis-centres the
     # plateau, so the displacement seen at the true crossing is no longer exactly the plateau's.
-    c = np.array([np.polyval(np.polyfit(s[i - 1:i + 3], np.arange(i - 1, i + 3, dtype=float), 3),
-                             0.0) for i in k])
+    c = k + _cubic_root_offset(s[k[:, None] + np.arange(-1, 3)])
     gap = np.diff(c, prepend=c[0] - spb, append=c[-1] + spb)
     w = np.minimum(float(plateau_ui) * spb, 0.4 * np.minimum(gap[:-1], gap[1:]))
     knots = np.empty(2 * len(c)); vals = np.empty(2 * len(c))
     knots[0::2] = c - w; knots[1::2] = c + w              # a FLAT plateau across each crossing,
     vals[0::2] = sign * d; vals[1::2] = sign * d          # ramping only where the signal is flat
     return np.interp(np.arange(n, dtype=float), knots, vals, left=vals[0], right=vals[-1])
+
+
+def _cubic_root_offset(v):
+    """Where a cubic through four samples crosses zero, for many crossings at once: row `r` of
+    `v` is the level at offsets -1, 0, 1, 2, and the result is the offset at which `t` -- as
+    a cubic in level through those four points -- reaches level 0.
+
+    Four points and a cubic is exact interpolation, so this is Lagrange's form evaluated at 0,
+    vectorised. It replaced one `np.polyfit` per crossing (#68): ~1e5 calls on a long record,
+    seconds of it, for the same cubic -- agreeing to 4e-14 of a sample (tests/test_hot_paths.py)."""
+    v = np.asarray(v, float)
+    t = np.arange(-1.0, 3.0)
+    out = np.zeros(len(v))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for j in range(4):
+            w = np.ones(len(v))
+            for m in range(4):
+                if m != j:
+                    w *= -v[:, m] / (v[:, j] - v[:, m])
+            out += t[j] * w
+    # two samples at the SAME level (a flat top that touches the threshold) make the cubic in
+    # level undefined, and Lagrange divides by zero; the least-squares fit the loop used still
+    # answers, so those few rows keep it
+    bad = np.flatnonzero(~np.isfinite(out))
+    for r in bad:
+        out[r] = np.polyval(np.polyfit(v[r], t, 3), 0.0)
+    return out
 
 
 def _op_dcd(x, p, streams, grid, idx):
@@ -5039,6 +5065,13 @@ NUMERIC_CHANGES = (
        "on samples, is unchanged bit for bit.")
       for op in ("carrier/nrz", "carrier/pam4", "carrier/pam3", "carrier/pam5", "carrier/pam8",
                  "symbols", "coded")),
+    *(("0.50.0", op,
+       "a down spread now slows the clock and an up spread speeds it, as their names say (#71). "
+       "The accumulated phase advance was applied as a delay, so 'down' (0 to -spread) moved "
+       "every edge EARLY -- a clock 0.25 % fast at 0.5 % -- and 'up' the reverse. A recipe with "
+       "profile='down' or 'up' renders the opposite drift now; 'center' moves only by the sign "
+       "of its zero-mean wander; a `timing` op without `ssc=` is unchanged.")
+      for op in ("ssc", "timing")),
 )
 
 # 0.48.0: a record that idles at a level starts there (#100). One text, one entry per op it

@@ -1256,12 +1256,19 @@ def nominal_nonlinearity(x, compression=0.05, level_noise=0.0, rise_fall_ratio=1
     if rise_fall_ratio != 1.0:
         a_r = min(0.95, a_base * np.sqrt(rise_fall_ratio))
         a_f = min(0.95, a_base / np.sqrt(rise_fall_ratio))
-        z = np.empty_like(y)
-        z[0] = y[0]
-        for k in range(1, len(y)):
-            d = y[k] - z[k - 1]
-            z[k] = z[k - 1] + (a_r if d > 0 else a_f) * d
-        y = z
+        # The recursion is exact and sequential (which branch applies depends on the value it
+        # produced one sample earlier), so it stays a loop -- over Python floats rather than
+        # numpy scalars, which is the same IEEE arithmetic in the same order, bit for bit, at
+        # 2.6x the speed (MEASURED: 183 ms -> 71 ms per million samples, #67). A compiled
+        # kernel would be faster still and is not taken: this module is numpy/scipy only.
+        yl = y.tolist()
+        z = yl[0]
+        out = [z] * len(yl)
+        for k in range(1, len(yl)):
+            d = yl[k] - z
+            z = z + (a_r if d > 0 else a_f) * d
+            out[k] = z
+        y = np.array(out)
     return y
 
 
@@ -1695,7 +1702,8 @@ def resolve_rise_time(tr_frac, spb, floor_samples=TR_DEFAULT_FLOOR_SAMPLES,
         warnings.warn(
             f"rise time clamped: tr_frac={tr_frac:g} at {spb:g} samples/UI asks "
             f"for {requested:.3f} samples, floor is {floor:.3f} "
-            f"({floor / requested:.1f}x). Edge shaping will dominate the pulse "
+            f"({f'{floor / requested:.1f}x' if requested > 0 else 'an ideal step asked for'}). "
+            f"Edge shaping will dominate the pulse "
             f"response. Raise the sample rate, raise tr_frac, or pass "
             f"floor_samples=TR_NYQUIST_LIMIT_SAMPLES.",
             RuntimeWarning, stacklevel=3)

@@ -12,7 +12,7 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
-## Unreleased
+## 0.50.0 — 2026-12-04
 
 - **Added (#113): a channel per holder on a shared bus.** `Signal.holders(holds=, channels=,
   idle=)` splits the bus's drive among the parties holding it (the same `scenario.Hold` list
@@ -35,7 +35,24 @@ samples is called out explicitly under **Changed output** below.
   the drift, and a pulse whose running sum ends on several levels warns that its fit noise is
   walking at the symbol rate. `sparam.response_transfer` gives `(freqs, s21)`; fit quality rides
   along as `.annotate(...)`.
-- **Changed output:** none. Both are new forms; every existing recipe renders as before.
+- **Fixed (#71): SSC's direction.** `profile="down"` (0 to -spread) now slows the clock and
+  `"up"` speeds it, in `.ssc(...)` and `.timing(ssc=...)` alike: on a PRBS7 link at 0.5 % the
+  mean edge spacing moves by +0.25 % for a down spread, where it moved by -0.25 %. `ssc_phase`
+  is unchanged and now documented as what it always returned -- the clock's accumulated phase
+  advance, whose first difference is the fractional frequency deviation -- and its two
+  consumers apply its negative as the delay.
+- **Fixed:** `carrier(..., tr_frac=0.0)` raised `ZeroDivisionError` while writing its own
+  rise-time clamp warning; it now warns, naming the ideal step it was asked for.
+- **Faster, bit-identical:** `slow_edge` events interpolate over the samples they can reach
+  instead of the whole record (#66, O(events x n) -> O(events)); `apply_events` measures the
+  reference record's span once instead of per event (#70); `nominal(rise_fall_ratio != 1)` runs
+  its exact one-pole over Python floats, 183 -> 71 ms per million samples (#67).
+- **Faster:** `dcd` finds its crossings with one vectorised cubic instead of a `polyfit` per
+  crossing (#68), 0.06 s -> 0.1 ms per 4000 crossings, agreeing to 4e-14 of a sample.
+- **Changed output:** SSC records with `profile="down"` or `"up"` (#71), registered in
+  `compose.NUMERIC_CHANGES` so a stored recipe from before 0.50.0 warns on replay; `dcd` by up
+  to 4e-14 of a sample at each crossing time. Nothing else moved: the new ops and forms above
+  are new.
 
 ## 0.49.0 — 2026-11-30
 
