@@ -49,6 +49,9 @@ KNOWN_UNIT_PARAMS = frozenset({
     # free spectral range in Hz. `speed_nm_per_s` reads as `drift_hz_per_s` does: per second
     'bow_nm', 'coupling_hz', 'fsr_hz', 'intrinsic_hz', 'ripple_hz', 'ripple_nm',
     'speed_nm_per_s', 'split_hz', 'start_nm', 'stop_nm',
+    # a measured time-domain response (sparam(step=/pulse=), #114): its grid, where its window
+    # opens relative to the edge, and the symbol a pulse answers -- all seconds
+    'dt_s', 'symbol_s', 't0_s',
     'c_load_f', 'dev_hz', 'dev_rad', 'diode_on_ohm', 'drift_hz_per_s', 'drift_ppm_per_s',
     'eb_n0_db', 'echo_db', 'es_n0_db',
     'echo_f_hp_hz', 'echo_td_ps', 'edge_frac', 'er_db', 'f0_frac', 'f0_ghz', 'f0_hz', 'f1_hz',

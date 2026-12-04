@@ -23,7 +23,8 @@ THE HOLD IS THE SCENARIO AND THE LABEL
 One list says what to render and what the record contains, so they cannot disagree. `Hold`
 carries arbitrary tags (`bit=0`, `field="addr"`, `byte=0x3c`), `hold_windows` turns the list into
 the window dicts `events.label_windows` already consumes, and a fault is an edit to the holds --
-which makes the edit its own label.
+which makes the edit its own label. The same list drives `Signal.holders` too, where each
+holder's turns go through its own frequency-domain channel instead of a lumped solve (#113).
 
 WHAT IS DELIBERATELY NOT HERE
 -----------------------------

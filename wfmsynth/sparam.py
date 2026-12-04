@@ -22,6 +22,13 @@ MEASURED against the alternatives rather than trusted:
     check_pairing(f, S, "13_24")                 # is that pairing the through path at all?
     sdd21 = mixed_mode_term(S, "13_24")          # or the whole (nf,4,4) matrix: se2mm(S, ...)
 
+A MEASURED TIME-DOMAIN RESPONSE is a channel too -- a pulse or step response fitted off a
+capture, on its own grid, applied without dividing by its symbol's spectrum (see the comment
+above `SETTLE_REL`):
+
+    y = response_channel(x, dt_s=fit_dt, pulse=p, symbol_s=1/baud, grid=g)   # or step=s
+    f, h = response_transfer(fit_dt, step=s, df=10e6)        # (freqs, s21), for a file
+
 See the comment above `PAIR_CONVENTIONS` for the 6.2 dB this costs, and the comment above
 `_band_energy` for the two silent lies about the band edges (a truncation above the file's top
 frequency, and a DC block below its lowest) that `band=` and `dc=` now make explicit.
@@ -854,6 +861,237 @@ def touchstone_channel(x, path, grid=None, dt=None, ports=(2, 1), n_ports=None,
     return sparam_channel(x, freqs, h, grid=grid, dt=dt, linear=linear, guard=guard,
                           method=method,
                           band=band, dc=dc, band_tol=band_tol)
+# =====================================================================================
+# A MEASURED TIME-DOMAIN RESPONSE AS A CHANNEL (#114)
+# =====================================================================================
+# The most useful channel measured off a real capture is often not a file but a RESPONSE: the
+# answer to one symbol, fitted by least squares over random data,
+#
+#     y(t) = c + sum_k a_k p(t - kT)
+#
+# on a grid finer than the scope's sample period (the instances land at random sub-sample
+# phases, so the fit is equivalent time). It needs no transform of chopped segments, so it works
+# on bursts with gaps, and it is exactly what a synthetic twin of that capture should carry.
+#
+# THE PULSE IS NOT DIVIDED BY ITS SYMBOL. The obvious conversion is H = P(f) / R(f), with R the
+# spectrum of one rectangular symbol -- and R is zero at every multiple of the symbol rate, so
+# the quotient is 0/0 there: whatever the fit left in P at those frequencies (noise, a truncated
+# tail) is divided by nothing and comes out as a comb, which in time is a fake echo one symbol
+# later. The step response has no such zeros. A symbol is a step up followed one symbol later by
+# a step down, so the step is the pulse's running sum at the symbol's spacing,
+#
+#     s[k] = sum_{m >= 0} p[k - m*M]         (M = samples per symbol on the fit's own grid)
+#
+# a time-domain recursion with no division anywhere, and the channel's impulse response is the
+# step's first difference. MEASURED in tests/test_sparam_response.py: on an exact pulse the two
+# routes agree to 4e-14 at the symbol rate's multiples, where the quotient is not even finite.
+#
+# WHAT A PULSE CANNOT CARRY is its own content at those multiples: R is zero there, so the
+# pulse holds nothing about H there, and no conversion can put it back. A fit's noise at those
+# frequencies is summed by the recursion into a random walk per sample phase -- a periodic
+# ripple at the symbol's spacing, the fake echo again, now finite and sized by the fit's noise
+# (1e-4 of noise per pulse sample over a 128-symbol window leaves 1e-3 of the step). It shows
+# where the sum ENDS: a settled step ends on one level, and a pulse's running sum ends on M of
+# them, one per phase. `response_step` measures that spread and warns above `SETTLE_REL`; the
+# cure is to fit the step itself, y = c + sum_k (a_k - a_{k-1}) s(t - kT), a model that says
+# the response settles, so that nothing periodic is left for the noise to walk in.
+#
+# THE WINDOW'S END. A fitted response is finite. The step is taken to HOLD its last value past
+# the window, which is the same statement as "the impulse response is zero there", and it sets
+# the DC gain: H(0) = s[-1], the level the step settled to. A response that had not settled by
+# then is missing whatever it still had to do; `response_transfer` estimates that drift by a
+# straight-line fit over the window's last tenth (so fit noise averages out rather than tripping
+# it) and warns naming it, when it exceeds `SETTLE_REL` of the step's largest excursion. Before
+# the window the step is ZERO: open the window ahead of the response (`t0_s < 0` if the channel
+# has a precursor) rather than on it.
+#
+# THE RESPONSE IS EVALUATED, NOT INTERPOLATED. A Touchstone file is samples of H(f) and has to be
+# interpolated onto the record's transform grid. A response is samples in TIME, so H is its
+# transform evaluated exactly at the record's own frequencies -- a chirp-z transform, in blocks,
+# whatever the ratio of the fit's grid to the record's (MEASURED against the direct sum: 1e-11
+# relative at 1 M bins, 2.5e-10 at 6 M). Linear interpolation of a response with any delay in it
+# would be the coarse part instead: a quarter-turn of phase between two bins is a 29 % error
+# halfway between them. Above the fit grid's own Nyquist there is no measurement; `band=` decides
+# that edge exactly as it does for a file.
+SETTLE_REL = 1e-3            # a step still drifting by more than this of its swing is unsettled
+_CZT_BLOCK = 1 << 15         # bins per chirp-z block: keeps the chirp's phase error at ~1e-11
+
+
+def response_step(dt_s, step=None, pulse=None, symbol_s=None):
+    """The step response a time-domain response describes, on its own grid of `dt_s` seconds.
+
+    Exactly one of ``step=`` (the response to a unit step) or ``pulse=`` (the response to one
+    rectangular symbol of unit height, lasting ``symbol_s``). A pulse is turned into a step by
+    the running sum at the symbol's spacing, never by dividing by the symbol's spectrum (see the
+    comment above), so ``symbol_s`` must be a whole number of ``dt_s``: a fit grid is a fraction
+    of the symbol by construction."""
+    dt_s = float(dt_s)
+    if not (np.isfinite(dt_s) and dt_s > 0):
+        raise ValueError(f"response: dt_s is the response's own sample spacing in seconds and "
+                         f"must be positive, got {dt_s!r}")
+    if (step is None) == (pulse is None):
+        raise ValueError("response: give exactly one of step= (the response to a unit step) or "
+                         "pulse= (the response to one rectangular symbol, with symbol_s=)")
+    if step is not None:
+        if symbol_s is not None:
+            raise ValueError(f"response: symbol_s={symbol_s!r} is the width of the symbol a "
+                             f"PULSE responds to; a step has none. Drop it, or pass pulse=.")
+        s = np.asarray(step, float).ravel()
+    else:
+        if symbol_s is None:
+            raise ValueError("response: pulse= needs symbol_s=, the width of the rectangular "
+                             "symbol it is the response to")
+        m = float(symbol_s) / dt_s
+        M = int(round(m))
+        if M < 1 or abs(m - M) > 1e-6 * max(1.0, m):
+            raise ValueError(f"response: symbol_s / dt_s = {m!r} is not a whole number of the "
+                             f"pulse's samples. The pulse becomes a step by summing it at the "
+                             f"symbol's spacing, which has to land on its own grid: fit on a "
+                             f"grid that divides the symbol (dt_s = symbol_s / K).")
+        p = np.asarray(pulse, float).ravel()
+        L = len(p)
+        rows = np.concatenate([p, np.zeros((-L) % M)]).reshape(-1, M)
+        s = np.cumsum(rows, axis=0).reshape(-1)[:L]
+    if len(s) < 2 or not np.all(np.isfinite(s)):
+        raise ValueError(f"response: needs at least two finite samples, got {len(s)}"
+                         f"{'' if np.all(np.isfinite(s)) else ' with a non-finite value'}")
+    if pulse is not None:
+        spread = phase_spread(s, M)
+        swing = float(np.max(np.abs(s)))
+        if swing > 0 and spread > SETTLE_REL * swing:
+            warnings.warn(
+                f"response: the pulse's running sum ends on {M} levels, one per sample phase, "
+                f"{spread:.4g} apart ({100 * spread / swing:.3g} % of its swing); a settled step "
+                f"ends on one. A pulse holds nothing at multiples of the symbol rate, so that "
+                f"spread -- fit noise there, or a pulse window that had not settled -- is a "
+                f"ripple at the symbol's spacing (a fake echo one symbol late) that no "
+                f"conversion can remove. Fit the step response instead: y = c + sum_k "
+                f"(a_k - a_(k-1)) s(t - kT).", RuntimeWarning, stacklevel=3)
+    return s
+
+
+def phase_spread(s, M):
+    """How far apart a running sum at spacing `M` ends, phase by phase: the spread of each
+    phase's mean over the window's last tenth. Zero for a settled step; a pulse's fit noise at
+    the symbol rate's multiples shows up here and nowhere else (see the comment above)."""
+    M = int(M)
+    tail = np.asarray(s[-max(M, (len(s) // 10) // M * M):], float)
+    if M < 2 or len(tail) < M:
+        return 0.0
+    ends = tail[len(tail) % M:].reshape(-1, M)
+    ends = ends - np.polyval(np.polyfit(np.arange(ends.size), ends.ravel(), 1),
+                             np.arange(ends.size)).reshape(ends.shape)   # a drift is not a spread
+    return float(np.ptp(ends.mean(axis=0)))
+
+
+def settled_drift(s, dt_s):
+    """``(drift, span_s)``: how far the step `s` is still moving over the last tenth of its
+    window, estimated by a straight-line fit so that fit noise averages out, and that span in
+    seconds. Zero for a step that has settled."""
+    k = max(2, len(s) // 10)
+    tail = np.asarray(s[-k:], float)
+    t = np.arange(k, dtype=float)
+    slope = np.polyfit(t, tail, 1)[0] if np.ptp(tail) > 0 else 0.0
+    return float(slope * (k - 1)), (k - 1) * float(dt_s)
+
+
+def _check_settled(s, dt_s, who, stacklevel):
+    drift, span = settled_drift(s, dt_s)
+    swing = float(np.max(np.abs(s)))
+    if swing > 0 and abs(drift) > SETTLE_REL * swing:
+        warnings.warn(
+            f"{who}: the step response has not settled -- it is still moving by {drift:+.4g} "
+            f"({100 * abs(drift) / swing:.3g} % of its swing) over the last {span:.4g} s of its "
+            f"{(len(s) - 1) * dt_s:.4g} s window. It is held at its last value {s[-1]:.6g} "
+            f"from there on (the channel's DC gain), so whatever it still had to do is missing "
+            f"from the channel. Fit a longer window.", RuntimeWarning, stacklevel=stacklevel)
+
+
+def _response_at(h, dt_s, t0_s, df, K):
+    """H at ``k*df`` for ``k < K``: the transform of the impulse response `h` (sampled every
+    `dt_s`, first sample at `t0_s`), evaluated exactly by a blocked chirp-z transform."""
+    from scipy.signal import czt
+    w = np.exp(-2j * np.pi * df * dt_s)
+    H = np.empty(K, complex)
+    for k0 in range(0, K, _CZT_BLOCK):
+        m = min(_CZT_BLOCK, K - k0)
+        H[k0:k0 + m] = czt(h, m=m, w=w, a=np.exp(2j * np.pi * k0 * df * dt_s))
+    return H * np.exp(-2j * np.pi * df * np.arange(K) * t0_s)
+
+
+def response_transfer(dt_s, step=None, pulse=None, symbol_s=None, t0_s=0.0, df=None):
+    """``(freqs, s21)`` from a measured time-domain response: what `sparam(freqs=, s21=)`, a
+    `cascade` ``"file"`` section or `write_touchstone` take.
+
+    ``step=`` / ``pulse=`` + ``symbol_s=`` on a grid of ``dt_s`` seconds whose first sample is
+    at ``t0_s`` relative to the edge (negative when the window opens ahead of it), as
+    `response_step` documents. The frequencies run from 0 to the grid's Nyquist, ``0.5/dt_s``,
+    every ``df`` Hz -- by default an eighth of the window's own resolution, ``1/(8*L*dt_s)``.
+
+    These are EXACT samples of the response's transform, but anything that reads them back at
+    other frequencies interpolates between them, and a response with delay in it rotates fast:
+    see the comment above `SETTLE_REL`. To apply a response to a record, pass it to
+    `response_channel` (or `sparam(step=...)`), which evaluates it at the record's own
+    frequencies instead."""
+    s = response_step(dt_s, step=step, pulse=pulse, symbol_s=symbol_s)
+    _check_settled(s, float(dt_s), "response_transfer", stacklevel=3)
+    dt_s = float(dt_s)
+    df = 1.0 / (8.0 * len(s) * dt_s) if df is None else float(df)
+    if not (np.isfinite(df) and df > 0):
+        raise ValueError(f"response_transfer: df must be a positive frequency step, got {df!r}")
+    K = int(np.floor(0.5 / (dt_s * df) + 1e-9)) + 1
+    return np.arange(K) * df, _response_at(np.diff(s, prepend=0.0), dt_s, float(t0_s), df, K)
+
+
+def response_channel(x, dt_s, step=None, pulse=None, symbol_s=None, t0_s=0.0, grid=None,
+                     dt=None, linear=True, guard=None, band="refuse", band_tol=1e-3,
+                     method="fft"):
+    """Apply a measured time-domain response to ``x`` as a channel: a step response, or a
+    pulse response with the symbol width it answers (see `response_step`).
+
+        y = response_channel(x, dt_s=fit_dt, pulse=p, symbol_s=1/baud, t0_s=-2e-10, grid=g)
+
+    The response's grid need not be the record's: its transform is evaluated at the record's own
+    frequencies, exactly (the comment above `SETTLE_REL`). The DC gain is the step's settled
+    value, ``s[-1]``, and an unsettled step warns naming the drift it leaves out. ``t0_s`` is
+    where the window opens relative to the edge, so a precursor is ``t0_s < 0`` and the
+    channel's latency is in the response, not added to it.
+
+    ``band=`` decides the edge above the fit grid's Nyquist, ``0.5/dt_s``, exactly as for a
+    file (`sparam_channel`): refuse a record with more than ``band_tol`` of its power there, or
+    state ``"zero"`` / ``"hold"``. There is no ``dc=``: a response's transform starts at 0 Hz.
+    The convolution is linear and holds the record's ends (`physics.apply_transfer`)."""
+    from . import physics as P
+    x = np.asarray(x, float)
+    if dt is None:
+        if grid is None:
+            raise ValueError("response_channel needs grid=Grid(...) or dt=")
+        dt = grid.dt
+    if band not in _BAND_MODES:
+        raise ValueError(f"band= must be one of {_BAND_MODES}, got {band!r}")
+    s = response_step(dt_s, step=step, pulse=pulse, symbol_s=symbol_s)
+    _check_settled(s, float(dt_s), "response_channel", stacklevel=3)
+    dt_s, t0_s = float(dt_s), float(t0_s)
+    h = np.diff(s, prepend=0.0)
+    f_hi = 0.5 / dt_s
+    _, lost_hi = _band_energy(x, dt, 0.0, f_hi)
+    band_gate(0.0, lost_hi, 0.0, f_hi, 0.5 / dt, band, "extend", band_tol,
+              fix=f"fit the response on a grid finer than {dt * 1e12:.4g} ps (it is "
+                  f"{dt_s * 1e12:.4g} ps), resample the record so its Nyquist is <= "
+                  f"{f_hi / 1e9:.4g} GHz")
+
+    def make_H(nfft):
+        fg = np.fft.rfftfreq(nfft, d=dt)
+        inside = int(np.searchsorted(fg, f_hi, side="right"))
+        H = _response_at(h, dt_s, t0_s, fg[1], inside)
+        if inside == len(fg):
+            return H
+        return _interp_response(fg, fg[:inside], H, band=band, dc="extend")
+
+    return P.apply_transfer(x, make_H, linear=linear, guard=guard, method=method)
+
+
+
 # =====================================================================================
 # CASCADED CHANNELS — topology, not one lumped block
 # =====================================================================================

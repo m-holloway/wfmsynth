@@ -12,6 +12,31 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
+## Unreleased
+
+- **Added (#113): a channel per holder on a shared bus.** `Signal.holders(holds=, channels=,
+  idle=)` splits the bus's drive among the parties holding it (the same `scenario.Hold` list
+  `hold_windows` labels from), renders each holder's turns through its own channel -- a stage of
+  LTI ops: `sparam`, `cascade`, `lossy`, `reflect`, `filter`, ... -- and sums them. So a
+  reflection in one driver's channel appears in that driver's bursts and nowhere else, a holder's
+  ringing tail runs on into whatever follows it, and the parked bus has its own physics:
+  `idle={"level": v, "tau_s": t}` is required. One holder holding the whole record with
+  `idle={"level": 0.0}` is its channel applied as before, bit for bit. Two parties holding at
+  once is refused (contention is `net`'s); holds are absolute times, so like `net` it takes no
+  lead-in. The decomposition is `bus.holder_drives`.
+- **Added (#114): a measured pulse or step response as a channel.** `sparam(step=, dt_s=,
+  t0_s=)` and `sparam(pulse=, dt_s=, symbol_s=, t0_s=)` apply a response fitted on its own grid
+  (finer than the record's, typically) by evaluating its transform exactly at the record's
+  frequencies: an FIR's own step reproduces it to 1e-13 of peak-to-peak, nothing is
+  interpolated. A pulse becomes a step by its running sum at the symbol's spacing, never by
+  dividing by the symbol's spectrum, so nothing spurious lands at the symbol rate's multiples
+  (4e-14 there against the step route, where the quotient is 0/0). The step holds its last value
+  past the window, which sets the DC gain; one still drifting over its last tenth warns naming
+  the drift, and a pulse whose running sum ends on several levels warns that its fit noise is
+  walking at the symbol rate. `sparam.response_transfer` gives `(freqs, s21)`; fit quality rides
+  along as `.annotate(...)`.
+- **Changed output:** none. Both are new forms; every existing recipe renders as before.
+
 ## 0.49.0 — 2026-11-30
 
 - **Fixed (#109): a record is a window on a link that was already running, by default.** Every

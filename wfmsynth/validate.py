@@ -5930,6 +5930,69 @@ check("carrier jitter and timing(rj_ps=) agree at the same per-edge rms",
       f"sample, so the figure depends on the filter after it); carrier jitter asked for that "
       f"measures {_se_cj:.3f} ps")
 
+# ============================================================ a measured response as a channel (#114)
+print("\n== a measured pulse or step response as a channel: exact where it is known, honest where not ==")
+from wfmsynth import sparam as _mr_sp                                             # noqa: E402
+
+_mr_fs, _mr_spb = 20e9, 4
+_mr_dt = 1.0 / _mr_fs
+_mr_rng = np.random.default_rng(14)
+_mr_taps = _mr_rng.normal(size=240) * np.exp(-np.arange(240) / 30.0)
+_mr_x = np.r_[np.zeros(400), np.repeat(_mr_rng.integers(0, 2, 600) * 2.0 - 1.0, _mr_spb),
+              np.zeros(400)]
+_mr_g = Grid(fs=_mr_fs, n=len(_mr_x))
+_mr_step = np.r_[np.cumsum(_mr_taps), np.full(2 * _mr_spb, _mr_taps.sum())]
+_mr_y = _mr_sp.response_channel(_mr_x, dt_s=_mr_dt, step=_mr_step, grid=_mr_g)
+_mr_ref = np.convolve(_mr_x, _mr_taps)[:len(_mr_x)]
+_mr_e = float(np.max(np.abs(_mr_y - _mr_ref)) / np.ptp(_mr_ref))
+check("a channel's own step response, applied, IS that channel (an FIR, to round-off)",
+      _mr_e < 1e-12, f"max error {_mr_e:.2e} of peak-to-peak")
+_mr_pulse = _mr_step - np.r_[np.zeros(_mr_spb), _mr_step[:-_mr_spb]]
+_mr_f, _mr_hs = _mr_sp.response_transfer(_mr_dt, step=_mr_step, df=_mr_fs / 512)
+_, _mr_hp = _mr_sp.response_transfer(_mr_dt, pulse=_mr_pulse, symbol_s=_mr_spb * _mr_dt,
+                                     df=_mr_fs / 512)
+_mr_m = np.flatnonzero(np.isclose(_mr_f * _mr_spb * _mr_dt, np.round(_mr_f * _mr_spb * _mr_dt)))
+_mr_c = float(np.max(np.abs(_mr_hp - _mr_hs)[_mr_m]))
+check("the pulse route puts no comb at the symbol rate's multiples, where P/R is 0/0",
+      _mr_c < 1e-12, f"|H_pulse - H_step| at {len(_mr_m)} multiples (DC included): {_mr_c:.1e}")
+check("the DC gain is where the step settled",
+      abs(_mr_hs[0] - _mr_step[-1]) < 1e-12, f"H(0) = {_mr_hs[0].real:.12g}, s[-1] = "
+      f"{_mr_step[-1]:.12g}")
+
+# ============================================================ a channel per holder (#113)
+print("\n== a channel per holder on a shared bus: superposition, and a parked bus of its own ==")
+from wfmsynth.scenario import Hold as _ch_Hold, hold_windows as _ch_windows      # noqa: E402
+
+_ch_g = Grid(fs=20e9, n=16384)
+_ch_ns = 1e-9
+_ch_holds = [_ch_Hold("a", 40 * _ch_ns, 240 * _ch_ns), _ch_Hold("b", 300 * _ch_ns, 500 * _ch_ns),
+             _ch_Hold("a", 560 * _ch_ns, 700 * _ch_ns)]
+
+
+def _ch_src():
+    return Signal(seed=3, grid=_ch_g, lead_in=None).carrier("nrz", n_ui=2048)
+
+
+_ch_one = _ch_src().holders(holds=[_ch_Hold("a", 0.0, _ch_g.n / _ch_g.fs)],
+                            channels={"a": Signal().lossy(loss_db=4.0, loss_at_ghz=2.0)},
+                            idle={"level": 0.0}).waveform()
+check("one holder holding the whole record is its channel applied as before, bit for bit",
+      np.array_equal(_ch_one, _ch_src().lossy(loss_db=4.0, loss_at_ghz=2.0).waveform()))
+_ch_x = _ch_src().waveform()
+_ch_y = _ch_src().holders(holds=_ch_holds, channels={
+    "a": {"ops": []}, "b": Signal().reflect(td_ps=2000.0, gamma_s=0.4, gamma_l=0.5, n_bounce=4)},
+    idle={"level": -0.2}).waveform()
+_ch_w = _ch_windows(_ch_holds, _ch_g.fs, _ch_g.n)
+_ch_a = max(float(np.max(np.abs(_ch_y[w["start"]:w["stop"]] - _ch_x[w["start"]:w["stop"]])))
+            for w in _ch_w if w["who"] == "a")
+_ch_b = float(np.max(np.abs(_ch_y[_ch_w[1]["start"]:_ch_w[1]["stop"]]
+                            - _ch_x[_ch_w[1]["start"]:_ch_w[1]["stop"]])))
+_ch_park = _ch_y[_ch_w[1]["stop"] + int(16 * _ch_ns * _ch_g.fs):_ch_w[2]["start"]]
+check("a reflection in one holder's channel is in that holder's bursts and nowhere else",
+      _ch_a < 1e-15 and _ch_b > 0.1 and float(np.max(np.abs(_ch_park + 0.2))) < 1e-12,
+      f"holder a off its drive by {_ch_a:.1e}, b by {_ch_b:.3f} (its echo), the parked bus off "
+      f"its level by {float(np.max(np.abs(_ch_park + 0.2))):.1e}")
+
 print()
 if fails:
     print(f"VALIDATION FAILED: {len(fails)} checks -> {fails}")
