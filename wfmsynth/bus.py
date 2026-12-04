@@ -12,6 +12,9 @@ push-pull NRZ/PAM4 carriers:
 
 These are the primitives; a full protocol capture composes them (framing + open-drain + the
 channel/probe effects the fast carriers already use).
+
+A bus whose parties each see a DIFFERENT long-line channel -- its own output impedance, its own
+termination -- is `holder_drives` below, which `Signal.holders` applies (#113).
 """
 from __future__ import annotations
 
@@ -75,4 +78,84 @@ def uart_decode(wave, samples_per_bit=16):
             if wave[base + (1 + i) * spb + spb // 2] > 0.5:   # skip start bit, LSB first
                 b |= (1 << i)
         out.append(b)
+    return out
+
+
+# ------------------------------------------------------------------ a channel per holder (#113)
+# On a shared bus the channel is linear while one party drives it, but WHICH linear channel
+# depends on who: a driver's output impedance terminates one end only while it drives, and a
+# receiver may switch its termination per transaction, so the response to one symbol -- and its
+# reflections -- differs from one driver to the next on a real capture. One channel over the
+# whole record gets every driver but one wrong, and gets the parked bus wrong as well: a
+# reflection that is right during a burst adds structure where nobody drives.
+#
+# So the record is split into each holder's DRIVE and each drive goes through that holder's own
+# channel; the bus is the superposition. Every drive is stated relative to the bus's idle
+# level, which is the Thevenin superposition of a termination to that level and a driver
+# against it: a resistive divider gives `level + k*(v_driver - level)`, and so does this with a
+# channel of DC gain k. A holder's tail -- its reflections still ringing after it let go --
+# runs on past its hold and overlaps the next holder, because superposition says it does.
+#
+# WHAT IS ASSUMED, stated: each holder's channel is linear and time-invariant while it drives
+# (`compose` refuses any other op in one); a holder letting go relaxes toward the idle level
+# with ONE time constant, through its own channel, until someone else takes the bus; and at
+# most one party holds at a time. Two holding at once is contention, which superposed linear
+# channels would ADD rather than resolve, so it is refused -- a `net` resolves it.
+
+
+def holder_spans(holds, fs, n):
+    """``{who: [(lo, hi), ...]}``: each holder's merged holds as sample spans inside ``[0, n)``,
+    by the same sample-boundary rule `scenario.hold_windows` and `net.solve` use, in the order
+    holders first hold. Holders with no sample in the record are left out. Raises if two
+    holders' spans overlap."""
+    from .net import sample_at
+    from .scenario import Hold, _spans
+    hs = sorted((Hold.from_dict(h) for h in holds), key=lambda h: (h.t0, h.who))
+    out = {}
+    for who in dict.fromkeys(h.who for h in hs):
+        sp = [(max(0, sample_at(a, fs)), min(int(n), sample_at(b, fs)))
+              for a, b in _spans(hs, who)]
+        sp = [(lo, hi) for lo, hi in sp if hi > lo]
+        if sp:
+            out[who] = sp
+    flat = sorted((lo, hi, who) for who, sp in out.items() for lo, hi in sp)
+    for (lo0, hi0, a), (lo1, hi1, b) in zip(flat, flat[1:]):
+        if lo1 < hi0:
+            raise ValueError(
+                f"holders: {a!r} holds samples [{lo0}, {hi0}) and {b!r} takes the bus at "
+                f"{lo1}, before {a!r} let go. Two parties driving at once is contention, which "
+                f"a sum of each one's linear channel would ADD rather than resolve. Hand over "
+                f"in the holds, or solve the contention as a `net`.")
+    return out
+
+
+def holder_drives(x, holds, fs, level, tau_s=0.0):
+    """``{who: drive}``: the record `x` split into each holder's contribution, relative to the
+    idle `level`, as the comment above `holder_spans` describes.
+
+    A holder's drive is ``x - level`` while it holds. When it lets go, its drive relaxes from
+    the last value it held toward zero (the bus toward `level`) as ``exp(-t/tau_s)`` -- at once
+    for ``tau_s=0`` -- until anyone takes the bus again, and is zero after that. So
+    ``level + sum(drives)`` is `x` where someone holds and the relaxing idle bus elsewhere:
+    the record each holder's channel is then applied to.
+    """
+    x = np.asarray(x, float)
+    n, fs, tau_s = len(x), float(fs), float(tau_s)
+    if not (np.isfinite(tau_s) and tau_s >= 0):
+        raise ValueError(f"holders: idle tau_s is a time constant and cannot be negative, got "
+                         f"{tau_s!r}; 0 means the bus is at its idle level the moment it is "
+                         f"let go")
+    spans = holder_spans(holds, fs, n)
+    starts = np.array(sorted(lo for sp in spans.values() for lo, _ in sp), dtype=np.int64)
+    d = x - float(level)
+    out = {}
+    for who, sp in spans.items():
+        e = np.zeros(n)
+        for lo, hi in sp:
+            e[lo:hi] = d[lo:hi]
+            if tau_s > 0.0 and hi < n:
+                j = int(np.searchsorted(starts, hi))
+                end = int(starts[j]) if j < len(starts) else n
+                e[hi:end] = d[hi - 1] * np.exp(-np.arange(1, end - hi + 1) / (tau_s * fs))
+        out[who] = e
     return out

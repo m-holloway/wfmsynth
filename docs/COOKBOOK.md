@@ -214,6 +214,31 @@ sig = ws.Signal(seed=1, grid=g).carrier("pam4", n_ui=n_ui, pattern="prbs13q", ca
         .sparam(path="thru.s2p")                          # apply S21 as the channel
 ```
 
+### A measured pulse or step response (#114)
+The channel measured off a real capture is often a *response*: the answer to one symbol, fitted by
+least squares over random data, `y(t) = c + Σ a_k p(t − kT)`, on a grid finer than the scope's
+sample period. It carries straight into `sparam`:
+
+```python
+twin = (sig.sparam(pulse=p, dt_s=fit_dt, symbol_s=1 / baud, t0_s=-0.2e-9)  # or step=s
+          .annotate(fit_rms=1.1e-3, split_half=8e-4))     # the fit's quality, as provenance
+```
+
+- **`dt_s` is the response's own grid**, not the record's; its transform is evaluated exactly at
+  the record's frequencies (a blocked chirp-z), so nothing is interpolated. `t0_s` is where its
+  window opens relative to the edge — negative for a precursor.
+- **A pulse is never divided by its symbol.** A rectangular symbol's spectrum is zero at every
+  multiple of the symbol rate, and P/R there is a comb — a fake echo one symbol late. A pulse
+  becomes a step by its running sum at the symbol's spacing instead, which on an exact pulse
+  matches the step route to 4e-14 *at* those multiples.
+- **What a pulse cannot carry is named.** It holds nothing at those multiples, so a fit's noise
+  there walks in the running sum, one walk per sample phase. A settled step ends on one level; a
+  pulse whose sum ends on several warns with the spread. Fit the step instead —
+  `y = c + Σ (a_k − a_{k−1}) s(t − kT)` — whose model says the response settles.
+- **The window's end sets the DC gain**: the step holds its last value, and one still drifting
+  over its last tenth warns naming the drift. Above the fit grid's Nyquist, `band=` decides, as
+  for a file. `sparam.response_transfer(...)` gives `(freqs, s21)` for `write_touchstone`.
+
 ## Resonant reflections
 Real discontinuities resonate — frequency-dependent Γ, not a flat mirror:
 
@@ -774,6 +799,41 @@ length in rise times and the per-interval solve as roughly its cube (0.07 s at f
 0.45 s at ten, *each time the schedule switches*), so past 256 sections it is refused and names
 the frequency-domain ops instead. `loss_ohm` spreads a total series DC resistance along the line
 — a divider, and nothing about frequency: skin effect and dielectric loss belong to `lossy`.
+
+### A channel per holder: a long line that changes hands (#113)
+
+A line many rise times long is the frequency-domain ops' job, and they apply one channel to the
+whole record. On a shared bus that is wrong for every driver but one: the channel is linear while
+one party drives it, but *which* linear channel depends on who — its output impedance terminates
+one end only while it drives — and a reflection that is right during a burst adds structure where
+the bus is parked. `holders` renders each holder's turns through its own channel and sums them:
+
+```python
+from wfmsynth.scenario import Hold, hold_windows
+
+holds = [Hold("host", 40e-9, 240e-9, field="cmd"), Hold("dev", 300e-9, 500e-9, field="rsp")]
+x = (ws.Signal(seed=3, grid=g).carrier("nrz", n_ui=n_ui)
+     .holders(holds=holds,
+              channels={"host": ws.Signal().sparam(path="host.s2p"),
+                        "dev": ws.Signal().cascade(path=dev_path)},
+              idle={"level": 0.0, "tau_s": 2e-9})).waveform()
+labels = hold_windows(holds, g.fs, g.n)         # the same list labels the record
+```
+
+- **Each drive is taken relative to the idle level** — the Thevenin superposition of a
+  termination to that level and a driver against it, so a channel of DC gain k gives
+  `level + k·(v − level)`, as a divider does.
+- **`idle` is required**: `level` is where the parked bus sits, and `tau_s` how a holder letting
+  go relaxes there (0 is at once; a high-Z bus decaying to its termination is its R·C). The
+  relaxation goes through the releasing holder's channel and stops when anyone takes the bus.
+- **A holder's tail overlaps the next**: its reflections still ringing past its release are kept,
+  because superposition says they are there.
+- **Each channel is a stage of LTI ops** (`sparam`, `cascade`, `lossy`, `reflect`, `filter`, …);
+  `{"ops": []}` is the drive as it is. Anything else belongs after `holders`, on the bus.
+- **One holder at a time.** Two at once is contention, which a sum would add rather than
+  resolve; it is refused, and `net` solves it. With one holder holding the whole record and
+  `idle={"level": 0.0}`, this is that channel applied as before, bit for bit. Holds are absolute
+  times, so like `net` this op takes no lead-in.
 
 ---
 

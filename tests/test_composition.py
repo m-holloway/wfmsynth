@@ -497,6 +497,10 @@ def test_the_knob_sweep_covers_every_op_the_composer_can_execute():
                # tests/test_net.py, which moves a resistance, a capacitance and a schedule time
                # and checks each one moves the solved waveform.
                "net",
+               # `holders` takes a hold list and a channel per holder, nested the same way;
+               # tests/test_holders.py moves the idle level, its time constant, a hold time and a
+               # channel's parameter, and checks each moves the samples and the recipe.
+               "holders",
                # `law` and `filter` are a kind plus that kind's own parameters, so a knob only
                # exists per kind; tests/test_law_filter.py sweeps every parameter of every kind
                # and checks each moves the samples and the recipe's content address.

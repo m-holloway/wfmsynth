@@ -1364,8 +1364,43 @@ def _op_sample_clock(x, p, streams, grid, idx):
                              band_tol=p.get("band_tol", 0.01), span=p.get("span", "fit"))
 
 
+def _sparam_response(p):
+    """The response form's arguments to `sparam.response_channel` (#114), or None for a file or
+    points. A key of one form given to another would be recorded and ignored, so the response
+    forms, which are new, refuse it by name; the file and points forms predate this and keep
+    accepting what they always did."""
+    forms = [k for k in ("path", "freqs", "step", "pulse") if k in p]
+    if not {"step", "pulse"} & set(forms):
+        return None
+    if len(forms) != 1:
+        raise ValueError(f"sparam: give one channel -- path= (a file), freqs= + s21= (its "
+                         f"points), step= or pulse= (a measured response); got {forms}")
+    got = {k: p[k] for k in ("step", "pulse", "dt_s", "symbol_s", "t0_s",
+                             "band", "band_tol", "linear", "guard", "method") if k in p}
+    extra = sorted(k for k in p if k not in got and k != "op" and not k.startswith("_"))
+    if extra:
+        raise ValueError(f"sparam({forms[0]}=...) does not read {extra}; it takes dt_s, t0_s"
+                         f"{', symbol_s' if forms[0] == 'pulse' else ''} and band, band_tol, "
+                         f"linear, guard, method." + (" A response's transform starts at 0 Hz, "
+                                                      "so there is no low band to extend or zero."
+                                                      if "dc" in extra else ""))
+    if "dt_s" not in got:
+        raise ValueError(f"sparam({forms[0]}=...) needs dt_s=, the response's own sample spacing "
+                         f"in seconds (the fit's grid, which need not be the record's)")
+    return got
+
+
 def _op_sparam(x, p, streams, grid, idx):
     from . import sparam as SP
+    response = _sparam_response(p)
+    if response is not None:
+        if np.iscomplexobj(x):
+            raise ValueError(
+                "sparam(step=/pulse=): a measured time-domain response is applied to a real "
+                "record, where it is evaluated exactly at the record's own frequencies. For an "
+                "I/Q envelope, convert it yourself with sparam.response_transfer(..., df=) -- "
+                "choosing a df fine enough for its delay -- and pass freqs= and s21=.")
+        return SP.response_channel(x, grid=grid, **response)
     common = {k: p[k] for k in ("band", "dc", "band_tol", "linear", "guard", "method") if k in p}
     if np.iscomplexobj(x):                   # an envelope: the measured transfer at fc + f
         if "path" in p:
@@ -1600,6 +1635,74 @@ def _op_net(x, p, streams, grid, idx):
     return NET.solve(spec, fs=grid.fs, n=n, schedule=sched, probes=probe, sources=sources)
 
 
+def _holder_ops(who, chan):
+    """One holder's channel as given -> its op list, refusing what superposition cannot carry.
+
+    A channel here is a STAGE: ops applied to the drive, never a source. Each must be linear and
+    time-invariant -- the ops `_LEAD_LTI` names, the ones with an impulse response -- because the
+    record is the SUM of every holder's drive through its own channel, and that sum is the bus
+    only if each channel is linear. A noise, a nonlinearity or a schedule inside one would be
+    applied to a drive that is zero most of the time, which is not the bus it describes."""
+    ops = chan.get("ops") if isinstance(chan, dict) else None
+    if not isinstance(chan, dict) or set(chan) != {"ops"} or not isinstance(ops, (list, tuple)):
+        raise ValueError(f"holders: channel {who!r} is {chan!r}; a channel is a stage -- "
+                         f"Signal().sparam(...).lossy(...) or {{'ops': [...]}} -- and "
+                         f"{{'ops': []}} is the drive as it is.")
+    for o in ops:
+        if not isinstance(o, dict) or o.get("op") not in _LEAD_LTI:
+            name = o.get("op") if isinstance(o, dict) else o
+            raise ValueError(
+                f"holders: channel {who!r} holds {name!r}. Each holder's channel must be "
+                f"linear and time-invariant ({', '.join(sorted(_LEAD_LTI))}), because the bus "
+                f"is the SUM of every holder's drive through its own channel. Put anything "
+                f"else after this op, where it acts on the bus.")
+        OPKEYS.check(o["op"], o)
+    if list(SUB.walk(ops)):
+        raise ValueError(f"holders: channel {who!r} has an op driven by a sub-chain, which "
+                         f"makes it time-varying; a holder's channel must be LTI.")
+    return [dict(o) for o in ops]
+
+
+def _holders_idle(idle):
+    """``(level, tau_s)`` from `idle`, refusing it absent or with a key nothing reads."""
+    if not isinstance(idle, dict) or "level" not in idle:
+        raise ValueError(f"holders: idle={idle!r}. Say what the bus does when nobody holds it: "
+                         f"idle={{'level': v}} parks it at v volts the moment it is let go, "
+                         f"and idle={{'level': v, 'tau_s': t}} relaxes it there with time "
+                         f"constant t -- a high-Z bus decaying to its termination.")
+    extra = sorted(set(idle) - {"level", "tau_s"})
+    if extra:
+        raise ValueError(f"holders: idle takes 'level' and 'tau_s'; it also has {extra}, which "
+                         f"nothing would read.")
+    return float(idle["level"]), float(idle.get("tau_s", 0.0))
+
+
+def _op_holders(x, p, streams, grid, idx):
+    """A channel per holder on a shared bus: see `Signal.holders` and `bus.holder_drives`."""
+    from . import bus as BUS
+    if x is None:
+        raise ValueError("holders: splits the waveform arriving at it among the holders, and "
+                         "this is the first op. Put the bus's drive before it.")
+    if grid is None or getattr(grid, "fs", None) is None:
+        raise ValueError("holders: holds are in seconds, so it needs a grid with fs")
+    level, tau_s = _holders_idle(p.get("idle"))
+    chans = dict(p["channels"])
+    drives = BUS.holder_drives(x, p["holds"], grid.fs, level, tau_s)
+    missing = sorted(set(drives) - set(chans))
+    if missing:
+        raise ValueError(f"holders: {missing} hold the bus and have no channel. Channels are "
+                         f"given for {sorted(chans)}; the drive as it is is {{'ops': []}}.")
+    y = np.full(len(x), level)
+    for who, e in drives.items():
+        ops = _holder_ops(who, chans[who])
+        if ops:
+            sub, st = SUB._chain({"ops": ops}, streams, grid, f"holders/{idx}/channels/{who}",
+                                 f"holders: channel {who!r}")
+            e = sub._run(st, _x=e)
+        y += e
+    return y
+
+
 def _op_digitize(x, p, streams, grid, idx, win=None):
     # `win` is the delivered window of a lead-in render (see `Signal.lead_in`): the vertical
     # this stage sets must be ranged to the samples the CALLER receives, not to the discarded
@@ -1816,7 +1919,7 @@ _EXEC = {"carrier": _op_carrier, "symbols": _op_symbols, "coded": _op_coded,
          "hybrid_echo": _op_hybrid_echo, "multipair": _op_multipair, "ctle": _op_ctle, "rx_ffe": _op_rx_ffe, "dfe": _op_dfe,
          "ssc": _op_ssc,
          "intra_pair_skew": _op_intra_pair_skew, "supply_coupling": _op_supply_coupling,
-         "open_drain": _op_open_drain, "net": _op_net,
+         "open_drain": _op_open_drain, "net": _op_net, "holders": _op_holders,
          "timing": _op_timing, "optical": _op_optical, "dispersion": _op_dispersion,
          "eo": _op_eo, "fiber": _op_fiber, "optical_mpi": _op_optical_mpi, "edfa": _op_edfa,
          "photodetect": _op_photodetect, "tia": _op_tia,
@@ -1861,7 +1964,7 @@ OP_KIND = {
     "lossy": "channel", "reflect": "channel", "resonant_reflect": "channel", "crosstalk": "channel",
     "cascade": "channel",
     "crosstalk_matrix": "channel", "hybrid_echo": "channel", "multipair": "channel",
-    "sparam": "channel", "dispersion": "channel", "ac_couple": "channel",
+    "sparam": "channel", "dispersion": "channel", "ac_couple": "channel", "holders": "channel",
     "optical": "channel", "fiber": "channel", "optical_mpi": "channel", "edfa": "channel",
     "laser": "source", "resonator": "channel",
     "probe": "probe",
@@ -2061,6 +2164,9 @@ _LEAD_REJECT = {
            "not the same termination switching 2 us into the guard. This is the same reason "
            "`events` is refused, and it is why the schedule is in seconds rather than a "
            "fraction: a fraction would silently rescale with the lengthened record instead",
+    "holders": "its holds place each holder's turn on the bus at ABSOLUTE times in the record, "
+               "which a lead-in moves -- the reason `net` is refused, and its channels are "
+               "applied to drives that are zero outside those turns",
     "modulate": "AM is memoryless but FM/PM integrate the message across the WHOLE record "
                "(a cumulative phase), and the classification is per OP NAME, not per call -- "
                "extending the message backward for a lead-in would change that integral, so "
@@ -3986,11 +4092,23 @@ class Signal:
         freqs=[Hz] + s21=[complex]. band/dc/band_tol/linear/guard forward to either form.
         Reproduces resonances/structure the analytic model can't.
 
+        A MEASURED TIME-DOMAIN RESPONSE is a channel too: step=[...] (the response to a unit
+        step) or pulse=[...] + symbol_s= (to one rectangular symbol), sampled every dt_s
+        seconds -- the fit's grid, which need not be the record's -- with its first sample at
+        t0_s from the edge (negative for a precursor). A pulse becomes a step by its running
+        sum at the symbol's spacing, never by dividing by the symbol's spectrum, whose zeros
+        would put a fake echo one symbol late. The step holds its last value past the window
+        (that sets the DC gain) and warns if it had not settled. Its fit quality is provenance:
+        `.annotate(fit_rms=..., split_half=...)`. See `sparam.response_channel`.
+
         `method="auto"|"overlap"` trades a ~1e-5 behaviour change for a large cut in peak
         memory -- see `Signal.lossy` and `physics.apply_transfer`.
 
         On an I/Q record the file is read at fc_hz + f: a transfer measured around the
         carrier is applied to the envelope as it is (`wfmsynth.baseband`)."""
+        for k in ("step", "pulse"):            # a response is a list of numbers in the recipe
+            if k in params and not isinstance(params[k], list):
+                params[k] = [float(v) for v in np.asarray(params[k], float).ravel()]
         return self._add("sparam", **params)
 
     def cascade(self, path, **params):
@@ -4076,6 +4194,55 @@ class Signal:
             params["agents"] = {str(k): SC.Agent.from_dict(v).to_dict()
                                 for k, v in dict(params["agents"]).items()}
         return self._add("net", **params)
+
+    def holders(self, holds, channels, idle):
+        """A CHANNEL PER HOLDER on a shared bus: each driver's turns through its own channel,
+        and the parked bus with its own physics.
+
+            bus = (Signal(seed=1, grid=g).carrier("nrz", n_ui=4096)
+                   .holders(holds=[Hold("host", 0.2e-6, 1.1e-6), Hold("dev", 1.4e-6, 2.0e-6)],
+                            channels={"host": Signal().sparam(path="host.s2p"),
+                                      "dev": Signal().cascade(path=[...]).lossy(loss_db=3.0,
+                                                                              loss_at_ghz=4)},
+                            idle={"level": 0.0, "tau_s": 2e-9}))
+
+        The waveform arriving here is the bus's drive -- whoever is driving it. `holds` says who
+        held the bus when (`scenario.Hold`, the same list `scenario.hold_windows` labels from),
+        and each holder's turns, taken relative to the idle level, go through that holder's
+        own channel; the bus is their sum plus the idle level. So a reflection that belongs to
+        one driver's channel appears in that driver's bursts and nowhere else, and a holder's
+        ringing tail runs on past its hold into whatever comes next, as it does on the wire.
+
+        `channels` maps every holder to a STAGE: a `Signal` with no source, or ``{"ops":
+        [...]}``, made of linear time-invariant ops (`sparam`, `cascade`, `lossy`, `reflect`,
+        `filter`, ...) -- superposition is only the bus if each channel is linear. ``{"ops":
+        []}`` is the drive as it is. A channel for a holder that never holds in this record is
+        allowed: the bus's parties need not all speak in every record.
+
+        `idle` is required, because a parked bus has its own physics rather than a driver's:
+        ``{"level": v}`` is the level the bus sits at when nobody holds it, and ``"tau_s"``
+        the time constant it relaxes there with once let go (0, the default, is at once; a
+        high-Z bus decaying to its termination is its R*C). The relaxation goes through the
+        releasing holder's channel and stops when anyone takes the bus.
+
+        With one holder holding the whole record and ``idle={"level": 0.0}`` this is that
+        holder's channel applied to the record, bit for bit (tests/test_holders.py). Two
+        parties holding at once is contention, which a sum would add rather than resolve:
+        it is refused, and a `net` solves it. Holds are absolute times, so this op takes no
+        lead-in, like `net`. See `wfmsynth.bus.holder_drives`."""
+        from . import scenario as SC
+        holds = [SC.Hold.from_dict(h).to_dict() for h in holds]
+        if not isinstance(channels, dict):
+            raise ValueError(f"holders: channels maps each holder to its channel, "
+                             f"{{'host': Signal().sparam(...), ...}}; got "
+                             f"{type(channels).__name__}")
+        chans = {}
+        for who, c in channels.items():
+            if isinstance(c, Signal):
+                c = {"ops": SUB._signal_ops(c, self, f"holders: channel {who!r}")}
+            chans[str(who)] = {"ops": _holder_ops(who, c)}
+        _holders_idle(idle)
+        return self._add("holders", holds=holds, channels=chans, idle=dict(idle))
 
     def reflect(self, **params):
         """Multi-reflection, LUMPED: one round-trip delay, one Gamma, no positional structure —
