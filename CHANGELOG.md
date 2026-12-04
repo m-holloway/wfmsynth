@@ -12,7 +12,7 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
-## Unreleased
+## 0.50.0 — 2026-12-04
 
 - **Added (#113): a channel per holder on a shared bus.** `Signal.holders(holds=, channels=,
   idle=)` splits the bus's drive among the parties holding it (the same `scenario.Hold` list
