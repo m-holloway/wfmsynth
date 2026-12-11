@@ -1179,6 +1179,22 @@ takes `ws.corners({"few": 2, "many": 6})`, which keeps its type. Parameters that
 `group="name"` take one draw, across the chains of a `Channels` record too: the same board, the
 same process corner.
 
+**A setting a unit chooses, not draws** (#118). Real units calibrate: they try their options
+and keep the one with the best eye at the receiver. Write the options where the number goes and
+calibrate on the unit's own channel:
+
+```python
+link = (Signal(seed=1, grid=ws.Grid(fs=64e9, baud=16e9, n=8192)).carrier("nrz", n_ui=2048)
+        .lossy(loss_db=ws.tol(10.0, 50), loss_at_ghz=8.0)
+        .de_emphasis(db=ws.select([0.0, -3.5, -6.0, -9.0])))      # merit="eye_height", keep="best"
+unit = link.unit(4).calibrated()            # the de-emphasis THIS unit's channel picks
+unit.recipe()["ops"][2]["_selected"]["db"]  # the options, the rule, every option's merit
+```
+
+`keep="within", frac=0.1` draws one per unit among the options within 10 % of the best; `merit=
+"eye_width"` chooses by `ws.eye_width`; `group=` ties settings chosen by one index. Rendering
+before `calibrated()` is refused; `unit()`, `held()` and `unit_dataset` choose again per unit.
+
 **An ablation by cause family** is the same population with one family held (#119):
 
 ```python

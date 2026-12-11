@@ -38,6 +38,20 @@ samples is called out explicitly under **Changed output** below.
   section was lossless; a pinned loss does not depend on length, so it now applies. Registered
   in `NUMERIC_CHANGES` (0.51.0, `cascade`).
 
+- **Added (#118): settings chosen by a selection rule.** `ws.select(options, merit=, keep=,
+  frac=, group=)` is written where a number goes; `sig.calibrated()` renders every combination
+  on the unit's own channel (same seed, so the same noise), measures the named merit
+  (`eye_height` or `eye_width`) and keeps the best, or with `keep="within"` one drawn per unit
+  among those within `frac` of it. The op holds the chosen number and `_selected` records the
+  options, the rule and every option's merit. Rendering an unmade selection is refused; over
+  256 combinations is refused, not sampled. `unit()`, `held()` and `contrast("unit/*")` choose
+  again on the new channel, `unit_dataset` calibrates each unit after drawing and holding it,
+  and a replayed recipe chooses nothing. Measured: a 10-ohm driver picks the 40-ohm series
+  termination that matches its 50-ohm line; across 12 units a lossier channel picks a stronger
+  de-emphasis (Spearman > 0.8).
+- **Added: `ws.eye_width(x, grid, levels=2)`**, the widest stretch of the UI no threshold
+  crossing falls in -- one UI less the crossings' peak-to-peak spread, exactly.
+
 ## 0.50.0 — 2026-12-04
 
 - **Added (#113): a channel per holder on a shared bus.** `Signal.holders(holds=, channels=,

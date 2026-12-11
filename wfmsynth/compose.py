@@ -3005,7 +3005,18 @@ class Signal:
         no unit part is refused. See `wfmsynth.tolerance`."""
         self._alone("held()", "Hold through the record: rec.held(...).")
         new = TOL.hold_chains({None: self.ops}, hold, "held()")[None]
-        return dataclasses.replace(self, ops=new)
+        return TOL.recalibrated(dataclasses.replace(self, ops=new))
+
+    def calibrated(self):
+        """The unit with every `ws.select(...)` setting CHOSEN on its own channel: each
+        combination of options rendered under this record's seed (so every option sees the same
+        noise), the named merit measured off it, and one kept by the stated rule -- the best, or
+        one drawn per unit among those within `frac` of the best. The op then holds the chosen
+        number, and its `_selected` entry says what it was chosen from and every option's merit,
+        so a reader can tell the setting was selected, not drawn. `unit()` and `held()` choose
+        again on the new channel; a replayed recipe chooses nothing. See `wfmsynth.tolerance`."""
+        self._alone("calibrated()", "Calibrate the Signal before it joins the record.")
+        return TOL.calibrate(self)
 
     def use(self, name):
         """The chain called `name` in the several-channel record this chain belongs to
@@ -4739,6 +4750,7 @@ class Signal:
                             expand=None if rec is None else rec.rec.expand)
         TRIG.check_chain(ops)
         TOL.refuse_per_segment(ops)
+        TOL.refuse_pending_select(ops)
         for i, op in enumerate(ops):
             if i:
                 was = doms[i - 1]
