@@ -84,6 +84,22 @@ that varies from unit to unit AND from occurrence to occurrence is two factors o
 `gain(by=ws.tol(1, 10))` then `gain(by=ws.tol(1, 2, per="segment"))` -- each with its own
 stated distribution, not a tolerance inside a tolerance.
 
+HOLDING A FAMILY FIXED (#119). The ablation that asks which causes a model depends on is the
+same population with one family held and everything else drawn as usual:
+
+    sig.held("unit/termination")                          # at its nominal
+    sig.held({"unit/line": "nominal", "unit/3/*": 7, "unit/process": "typ"})
+    ws.unit_dataset(build, 50, 8, hold={"unit/line": "nominal"})
+
+A name is a role as `roles()` prints it, or a pattern over them. A hold is "nominal", a
+corner's name (a corner set has no nominal, and a `dist="corner"` part never takes its own),
+or a seed -- that seed's draw, the same for every unit. The hold is written into the part's
+`_unit` entry (`"held": ...`) beside the unit's seed, so a record says what was held and
+`unit_of` still reads which unit it is; `unit()`, `contrast("unit/*")` and a sub-chain carry
+it. Every part NOT held draws exactly what it draws without the hold, because a draw is a pure
+function of (seed, role). A name that covers no unit part is refused: a hold that holds
+nothing would label an arm that is not one.
+
 WHAT THIS OVERLAPS. `dataset(build, n)` already randomises anything: `build(rng)` draws a knob
 and the drawn number is baked into the recipe. That stays the general tool, and `unit_dataset`
 is built on it. What it cannot say is what the number was drawn FROM, or which other records are
@@ -107,8 +123,9 @@ from .streams import _role_seed
 
 DISTS = ("uniform", "normal", "corner")
 NORMAL_SIGMAS = 3.0            # "normal": the tolerance is this many sigma, and the draw is truncated there
-_TOL_KEYS = frozenset({"nom", "tol_pct", "tol_abs", "dist", "group", "per"})
-_CORNER_KEYS = frozenset({"corners", "pick", "group", "per"})
+_TOL_KEYS = frozenset({"nom", "tol_pct", "tol_abs", "dist", "group", "per", "held"})
+_CORNER_KEYS = frozenset({"corners", "pick", "group", "per", "held"})
+NOMINAL = "nominal"                                   # a tolerance held at its stated nominal
 _MARK = ("nom", "tol_pct", "tol_abs", "corners", "trend")   # any of these: a value still to draw
 PER = ("unit", "segment")                             # the draw levels a tolerance names
 TRENDS = {"ramp": (("start", "stop"), ("start", "rate_per_s")),
@@ -203,6 +220,33 @@ def _check_trend(spec, where):
                          f"{spec['at_s']!r}.")
 
 
+def _check_held(spec, where):
+    """A hold is what the part is fixed AT for every unit: its nominal, one named corner, or
+    the draw one stated seed gives (one fixed unit's value of that family)."""
+    h = spec["held"]
+    if spec.get("per", "unit") != "unit":
+        raise ValueError(f"{where}: held= fixes a part across UNITS; this one is drawn per "
+                         f"occurrence. Hold an occurrence-to-occurrence cause with "
+                         f"Segments.without() (a trend) or write a number.")
+    if isinstance(h, numbers.Integral) and not isinstance(h, bool):
+        return
+    if "corners" in spec:
+        if h not in spec["corners"]:
+            raise ValueError(
+                f"{where}: held={h!r} -- a corner set has no nominal, so a hold names one of "
+                f"its corners {sorted(spec['corners'])} or gives a seed (one fixed draw).")
+        return
+    if h != NOMINAL:
+        raise ValueError(f"{where}: held={h!r} is {NOMINAL!r} or a seed (an int: the draw that "
+                         f"seed gives, the same for every unit). A corner name holds a corner "
+                         f"set, and this is a tolerance.")
+    if spec.get("dist") == "corner":
+        raise ValueError(
+            f"{where}: a dist='corner' part is only ever nom - tol or nom + tol, so its nominal "
+            f"is a value no unit takes. Hold it at a seed (one of the two corners, the same "
+            f"for every unit), or state it as ws.corners(...) and hold a named corner.")
+
+
 def _real(v):
     return (isinstance(v, numbers.Real) and not isinstance(v, bool)
             and math.isfinite(float(v)))
@@ -230,6 +274,8 @@ def _check(spec, where):
         raise ValueError(f"{where}: group must be a plain name such as 'process' (no '/', not "
                          f"'*', not a number -- those are how the other roles are written), "
                          f"got {group!r}")
+    if "held" in spec:
+        _check_held(spec, where)
     if "corners" in spec:
         cs = spec["corners"]
         if not isinstance(cs, dict) or not cs:
@@ -346,8 +392,19 @@ def _role(i, path, spec, pre="", op=None):
 
 
 def _draw(spec, seed, role):
-    """A resolved value and the `_unit` entry that says what it was drawn from."""
-    value, name = quantile(spec, _u(seed, role))
+    """A resolved value and the `_unit` entry that says what it was drawn from. A HELD part
+    (`held`) takes its hold instead of the unit's draw; its entry still records the unit's
+    `seed`, which is what the record is a unit OF, and `held` says this value does not move
+    with it."""
+    h = spec.get("held")
+    if h is None:
+        value, name = quantile(spec, _u(seed, role))
+    elif isinstance(h, numbers.Integral):
+        value, name = quantile(spec, _u(int(h), role))
+    elif "corners" in spec:
+        value, name = spec["corners"][h], h
+    else:
+        value, name = float(spec["nom"]), None
     entry = {**spec, "seed": int(seed)}
     if name is not None:
         entry["corner"] = name
@@ -613,7 +670,90 @@ def _redraw(sig, seed_of, where):
     if unknown:
         raise ValueError(f"{where}: no unit role {unknown} in this record. It has: {known} "
                          f"(or '{ANY}' for all of them).")
+    _refuse_held(sig.ops, seed_of, where)
     return dataclasses.replace(sig, ops=redraw_ops(sig.ops, seed_of))
+
+
+def _refuse_held(ops, seed_of, where, pre=""):
+    """A role named outright that is HELD would come back where it is -- refused, as an idle
+    re-roll is. `unit/*` moves every part that is not held and leaves the held ones."""
+    held = sorted({r for _i, _n, e, r in _entries(ops, pre) if "held" in e and r in seed_of})
+    if held:
+        raise ValueError(f"{where}: {held} is held ({held_roles(ops, pre)}), so re-rolling it "
+                         f"returns it unchanged. Re-roll the record built without the hold.")
+
+
+def held_roles(ops, pre=""):
+    """``{role: hold}`` for every held part in an op list."""
+    return {r: e["held"] for _i, _n, e, r in _entries(ops, pre) if "held" in e}
+
+
+def matching(pattern, roles_):
+    """The unit roles a hold's name covers: `unit/*` is all of them (as in `contrast`), any
+    other name is a role as `roles()` prints it, or an fnmatch pattern over them."""
+    import fnmatch
+    if pattern == ANY:
+        return list(roles_)
+    return [r for r in roles_ if fnmatch.fnmatchcase(r, pattern)]
+
+
+def normalise_hold(hold, where):
+    """`hold` as ``{name: how}``: a dict as given, or role names (a str or a list) held at
+    their nominal."""
+    if isinstance(hold, str):
+        hold = [hold]
+    if not isinstance(hold, dict):
+        hold = {h: NOMINAL for h in hold}
+    if not hold:
+        raise ValueError(f"{where}: names nothing to hold.")
+    return dict(hold)
+
+
+def hold_chains(chains, hold, where, prefix=lambda name: ""):
+    """`chains` (name -> op list) with every unit part `hold` names fixed at its hold.
+
+    `hold` maps a role name, as `roles()` prints it (or a pattern over them; `unit/*` is
+    every part), to `"nominal"`, a corner's name, or a seed. Each part covered keeps its
+    stated tolerance and is re-resolved with `held` set, so its `_unit` entry says what it is
+    held at; nothing else in the record moves. A name that covers no unit part is refused,
+    as `contrast` refuses an idle factor -- a hold that holds nothing would label an
+    ablation arm that is not one."""
+    hold = normalise_hold(hold, where)
+    have = []
+    for name, ops in chains.items():
+        have += [r for r in roles(ops, prefix(name)) if r not in have]
+    if not have:
+        raise ValueError(f"{where}: this record has no toleranced parameter, so there is "
+                         f"nothing to hold. Write one with ws.tol(...) or ws.corners(...).")
+    how = {}
+    for pat, h in hold.items():
+        hit = matching(pat, have)
+        if not hit:
+            near = difflib.get_close_matches(pat, have, n=1, cutoff=0.6)
+            what = ("a noise or pattern role -- hold what a UNIT varies; re-roll noise with "
+                    "contrast()" if not is_role(pat) else "no unit part")
+            raise ValueError(f"{where}: {pat!r} names {what}"
+                             + (f" -- did you mean {near[0]!r}?" if near else "")
+                             + f". This record's unit roles: {have}.")
+        for r in hit:
+            how[r] = h
+    out = {}
+    for name, ops in chains.items():
+        new = []
+        for i, op in enumerate(ops):
+            for pname, entry in op.get("_unit", {}).items():
+                r = _role(i, pname, entry, prefix(name), op)
+                if r not in how:
+                    continue
+                spec = {k: v for k, v in entry.items() if k not in ("seed", "corner")}
+                spec["held"] = how[r]
+                _check(spec, f"{where}: {r}")
+                value, ent = _draw(spec, entry["seed"], r)
+                op = _set(op, _split(pname), value)
+                op = {**op, "_unit": {**op["_unit"], pname: ent}}
+            new.append(op)
+        out[name] = new
+    return out
 
 
 def as_unit(sig, seed):
@@ -643,7 +783,7 @@ def redrawn(sig, streams):
 
 
 # ---- N units x M captures ---------------------------------------------------------------------
-def unit_dataset(build, n_units, n_captures, seed=0):
+def unit_dataset(build, n_units, n_captures, seed=0, hold=None):
     """`n_units` units x `n_captures` captures of each, so a model can be tested on units it
     has never seen. Returns `(X, recipes)` exactly as `dataset` does -- it IS `dataset`, with
     each record's toleranced parameters drawn under its unit's seed instead of its own -- in
@@ -664,7 +804,15 @@ def unit_dataset(build, n_units, n_captures, seed=0):
     `build(rng)` must return the same design each call and vary something per capture (a
     `Signal(seed=)`, a pattern seed). It may return a `ws.Channels`: `X` is then
     ``{name: (n, L)}`` as from `dataset`, and `unit_of` reads the same key off its recipe. Captures of one unit that come out identical are refused:
-    they would be one record counted `n_captures` times."""
+    they would be one record counted `n_captures` times.
+
+    `hold=` is an ABLATION ARM: the same population with the named unit parts fixed --
+    ``hold={"unit/line": "nominal", "unit/termination": "nominal"}`` -- and every other part
+    drawn exactly as it is without the hold (a draw is a pure function of seed and role). A
+    name is a role as `roles()` prints it, or a pattern over them; a hold is "nominal", a
+    corner's name, or a seed (one fixed draw shared by every unit). Each record's `_unit`
+    entries say what was held, so an arm describes itself; `unit_of` still reads the unit.
+    With no hold the dataset is the one built without the argument, bit for bit."""
     from .compose import dataset
     n_units, n_captures = int(n_units), int(n_captures)
     if n_units < 1 or n_captures < 1:
@@ -680,6 +828,8 @@ def unit_dataset(build, n_units, n_captures, seed=0):
     def one(rng):
         j = next(k)
         s = build(rng).unit(int(useeds[j // n_captures]))        # a Signal or a Channels
+        if hold:
+            s = s.held(hold)
         h = s.sha256()
         if h in seen:
             raise ValueError(
@@ -693,5 +843,5 @@ def unit_dataset(build, n_units, n_captures, seed=0):
     return dataset(one, n_units * n_captures, seed)
 
 
-__all__ = ["tol", "corners", "trend", "quantile", "resolve", "resolve_ops", "roles", "resolved",
+__all__ = ["tol", "corners", "trend", "quantile", "hold_chains", "held_roles", "NOMINAL", "resolve", "resolve_ops", "roles", "resolved",
            "unit_of", "as_unit", "redrawn", "unit_dataset", "DISTS", "NORMAL_SIGMAS", "ANY"]

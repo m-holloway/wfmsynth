@@ -5993,6 +5993,30 @@ check("a reflection in one holder's channel is in that holder's bursts and nowhe
       f"holder a off its drive by {_ch_a:.1e}, b by {_ch_b:.3f} (its echo), the parked bus off "
       f"its level by {float(np.max(np.abs(_ch_park + 0.2))):.1e}")
 
+print("== an ablation arm: one family held across a population, the rest untouched (#119) ==")
+import wfmsynth as _ws119
+
+
+def _h_build(rng):
+    return (Signal(seed=int(rng.integers(1 << 30)), grid=Grid(fs=100e9, n=2000))
+            .carrier("cmos", v_lo=0.0, v_hi=3.3, f_hz=50e6, tr_s=1e-10)
+            .probe(r_source=_ws119.tol(1e3, 20, group="termination"),
+                   c_load_f=_ws119.tol(2e-12, 20)))
+
+
+def _h_vals(recs, role):
+    return [next(r["value"] for r in _ws119.tolerance.resolved(x) if r["role"] == role) for x in recs]
+
+
+_h_X0, _h_r0 = _ws119.unit_dataset(_h_build, 8, 2, seed=3)
+_h_X1, _h_r1 = _ws119.unit_dataset(_h_build, 8, 2, seed=3, hold={"unit/termination": "nominal"})
+_h_r = _h_vals(_h_r1, "unit/termination")
+check("a held family is its nominal in every unit, and every other part draws what it drew",
+      set(_h_r) == {1e3} and _h_vals(_h_r0, "unit/1/c_load_f") == _h_vals(_h_r1, "unit/1/c_load_f")
+      and len(set(_h_vals(_h_r0, "unit/termination"))) == 8,
+      f"termination {sorted(set(_h_r))} across 8 units (was 8 values); c_load_f identical in "
+      f"all {len(_h_r1)} records")
+
 print()
 if fails:
     print(f"VALIDATION FAILED: {len(fails)} checks -> {fails}")

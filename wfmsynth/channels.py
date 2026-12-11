@@ -324,6 +324,15 @@ class Channels:
                       for name, ops in self.chains.items()}
         return new
 
+    def held(self, hold):
+        """The same record with the named unit parts fixed and nothing else changed, as
+        `Signal.held`. Names are as `roles()` prints them: `<chain>/unit/...` for a chain's own
+        part, `unit/<group>` for one several chains share."""
+        new = copy.copy(self)
+        new.chains = TOL.hold_chains(self.chains, hold, "Channels.held()",
+                                     prefix=lambda name: name + "/")
+        return new
+
     def _unit_roles(self):
         out = []
         for name, ops in self.chains.items():
@@ -353,6 +362,8 @@ class Channels:
         if seed_of:
             if not units:
                 self.unit(0)                              # the refusal: nothing is toleranced
+            for name, ops in self.chains.items():
+                TOL._refuse_held(ops, seed_of, "Channels.contrast", name + "/")
             rec = copy.copy(self)
             rec.chains = {name: TOL.redraw_ops(ops, seed_of, name + "/")
                           for name, ops in self.chains.items()}

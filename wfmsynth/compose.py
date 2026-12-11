@@ -2966,6 +2966,23 @@ class Signal:
         self._alone("unit()", "Another unit is another record: rec.unit(seed).signal(<name>).")
         return TOL.as_unit(self, seed)
 
+    def held(self, hold):
+        """The same record with a FAMILY of unit-to-unit variation fixed -- one arm of an
+        ablation by cause -- and every other part, the seed and the noise unchanged:
+
+            sig.held("unit/termination")                  # at its nominal
+            sig.held({"unit/line": "nominal", "unit/2/*": 7, "unit/process": "typ"})
+
+        A name is a role as `roles()` prints it, or a pattern over them (`unit/*` is every
+        part). A hold is "nominal", a corner's name (a corner set has no nominal), or a seed:
+        the draw that seed gives, the SAME for every unit. Each held part's `_unit` entry says
+        what it is held at, so the record describes itself; `unit(seed)` and
+        `contrast("unit/*")` move every other part and leave the held ones. A name that covers
+        no unit part is refused. See `wfmsynth.tolerance`."""
+        self._alone("held()", "Hold through the record: rec.held(...).")
+        new = TOL.hold_chains({None: self.ops}, hold, "held()")[None]
+        return dataclasses.replace(self, ops=new)
+
     def use(self, name):
         """The chain called `name` in the several-channel record this chain belongs to
         (`ws.Channels`), at this point: as the first op it IS that chain's waveform (a shared
