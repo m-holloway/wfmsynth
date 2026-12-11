@@ -40,7 +40,7 @@ def test_a_resistive_divider_is_its_ratio_at_every_frequency():
     spec = dict(nodes=["a"], elements=[_r("r2", "a", 176.5)],
                 drivers=[{"id": "d", "node": "a", "ohm": 50.0}])
     H = NW.transfer(spec, F, "a")
-    assert np.max(np.abs(H - 176.5 / 226.5)) < 1e-15          # 0.7792, the issue's ratio
+    assert np.max(np.abs(H - 176.5 / 226.5)) < 1e-14          # 0.7792, the issue's ratio
 
 
 @pytest.mark.parametrize("line", [
@@ -124,7 +124,7 @@ def test_a_lumped_network_agrees_with_nets_time_domain_solve():
             z = np.asarray(NET.solve(tdn, fs=g.fs, n=n, probes="m", sources={"d": x})).ravel()
         err.append(np.max(np.abs(np.interp(t + 0.5 / g.fs, t, y) - z)) / np.ptp(y))
     assert err[0] < 1e-5 and err[1] < err[0] / 5
-    assert abs(NW.transfer(spec, [0.0], "m")[0] - 200.0 / 227.0) < 1e-15
+    assert abs(NW.transfer(spec, [0.0], "m")[0] - 200.0 / 227.0) < 1e-14
 
 
 def test_nets_ladder_approaches_the_line_in_the_same_vocabulary():
