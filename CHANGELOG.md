@@ -12,7 +12,7 @@ Dates are the last commit in each range. The project uses [semantic versioning](
 loosely: it is pre-1.0, so a minor bump may change behaviour, and anything that changes rendered
 samples is called out explicitly under **Changed output** below.
 
-## Unreleased
+## 0.51.0 — 2026-12-11
 
 - **Added (#119): hold a family of variation fixed across a population.** `sig.held(...)` (and
   on `Channels` / `Segments`) and `unit_dataset(..., hold=)` fix the named unit parts -- at
