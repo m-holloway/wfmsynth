@@ -1454,6 +1454,27 @@ def _op_cascade(x, p, streams, grid, idx):
     return SP.cascade_channel(x, p["path"], grid=grid, node=p.get("node", "load"), **kw)
 
 
+def _op_network(x, p, streams, grid, idx):
+    from . import network as NW
+    if x is None:
+        raise ValueError("network: the arriving waveform is the driver's level, and this "
+                         "network is the first op in the chain. Put a source before it.")
+    # `rails` and `schedule` are read only to be refused by name (`network._NOT_HERE`)
+    spec = {k: p[k] for k in ("nodes", "elements", "drivers", "rails", "schedule") if k in p}
+    probe = p.get("probe")
+    if probe is None:
+        nodes = list(p.get("nodes", []))
+        if len(nodes) != 1:
+            raise ValueError(
+                f"network: this chain carries ONE waveform, so `probe=` must name which node it "
+                f"is. The network has {nodes}. For several probes off one description, build a "
+                f"ws.Channels with one network op per probe, or call "
+                f"`wfmsynth.network.transfer` directly.")
+        probe = nodes[0]
+    kw = {k: p[k] for k in ("method",) if k in p}
+    return NW.network_channel(x, spec, probe, grid=grid, **kw)
+
+
 _NO_VOLTS = object()
 
 
@@ -1940,6 +1961,7 @@ _EXEC = {"carrier": _op_carrier, "symbols": _op_symbols, "coded": _op_coded,
          "capture": _op_capture, "lossy": _op_lossy, "reflect": _op_reflect,
          "crosstalk": _op_crosstalk, "ac_couple": _op_ac_couple, "digitize": _op_digitize,
          "tx_ffe": _op_tx_ffe, "sparam": _op_sparam, "cascade": _op_cascade,
+         "network": _op_network,
          "resonant_reflect": _op_resonant_reflect, "nonlinearity": _op_nonlinearity,
          "crosstalk_matrix": _op_crosstalk_matrix,
          "hybrid_echo": _op_hybrid_echo, "multipair": _op_multipair, "ctle": _op_ctle, "rx_ffe": _op_rx_ffe, "dfe": _op_dfe,
@@ -1989,6 +2011,7 @@ OP_KIND = {
     "supply_coupling": "supply", "drift": "supply",
     "lossy": "channel", "reflect": "channel", "resonant_reflect": "channel", "crosstalk": "channel",
     "cascade": "channel",
+    "network": "channel",
     "crosstalk_matrix": "channel", "hybrid_echo": "channel", "multipair": "channel",
     "sparam": "channel", "dispersion": "channel", "ac_couple": "channel", "holders": "channel",
     "optical": "channel", "fiber": "channel", "optical_mpi": "channel", "edfa": "channel",
@@ -2107,7 +2130,8 @@ _LEAD_TAIL_MIN = 64
 
 # The ops the extent probe runs: LTI, deterministic, length-preserving, real-valued. These are the
 # ops that HAVE an impulse response, and they are exactly the ops that ring on a turn-on.
-_LEAD_LTI = {"lossy", "reflect", "resonant_reflect", "ac_couple", "sparam", "cascade", "tx_ffe",
+_LEAD_LTI = {"lossy", "reflect", "resonant_reflect", "ac_couple", "sparam", "cascade", "network",
+             "tx_ffe",
              "de_emphasis", "ctle", "rx_ffe", "scope", "probe", "intra_pair_skew",
              # every `filter` kind is LTI; `integrate` alone has no end to its memory and is
              # refused in `_lead_check_ops`
@@ -4164,6 +4188,31 @@ class Signal:
         See `wfmsynth.sparam.cascade_channel`."""
         return self._add("cascade", path=path, **params)
 
+    def network(self, **params):
+        """A STATIC BRANCHED NETWORK with lossy lines, solved in the frequency domain and probed
+        at one node: the arriving waveform is the one driver's Thevenin level, and the op
+        returns the voltage at `probe`. `net`'s vocabulary (nodes, `r`/`c`/`l` elements,
+        drivers) plus a `line` element, so a description moves between the two solvers:
+
+            .network(nodes=["tx", "j", "a", "b"],
+                     elements=[{"id": "t0", "kind": "line", "a": "tx", "b": "j",
+                                "z0_ohm": 50.0, "length_in": 3.0},
+                               {"id": "ta", "kind": "line", "a": "j", "b": "a",
+                                "z0_ohm": 50.0, "length_in": 1.5},
+                               {"id": "tb", "kind": "line", "a": "j", "b": "b",
+                                "z0_ohm": 50.0, "length_in": 0.4},       # a stub
+                               {"id": "ra", "kind": "r", "a": "a", "b": "gnd", "ohm": 50.0},
+                               {"id": "cb", "kind": "c", "a": "b", "b": "gnd", "farad": 2e-12}],
+                     drivers=[{"id": "tx", "node": "tx", "ohm": 50.0}],
+                     probe="a")
+
+        A line takes `z0_ohm`, `td_ps` or `length_in`, and the loss of `sparam.line` -- its
+        propagation IS that section's, so one matched line is `cascade` to round-off. LTI: it
+        sizes a lead-in like any channel. A node held only by capacitors, a loop with no DC
+        resistance, rails, a second driver and a schedule are refused by name. params: nodes,
+        elements, drivers, probe, method. See `wfmsynth.network`."""
+        return self._add("network", **params)
+
     def net(self, **params):
         """A SHARED NET as one channel stage -- several drivers, switched terminations, one
         solve. A `cascade` is a series 2-port chain with one source and one probe; a real shared
@@ -5106,6 +5155,13 @@ NUMERIC_CHANGES += tuple(
         "lossy", "sparam", "cascade", "reflect", "resonant_reflect", "probe", "ctle", "tx_ffe",
         "de_emphasis", "rx_ffe", "hybrid_echo", "multipair", "crosstalk/next",
         "crosstalk_matrix/next", "scope/gaussian"))
+NUMERIC_CHANGES += (
+    ("0.51.0", "cascade",
+     "a `line` section stated by its delay (`td_ps=`) with a pinned loss (`loss_db=` at "
+     "`loss_at_ghz=`) now carries that loss. With no length the law's length was zero, so the "
+     "section was lossless and the pinned loss was silently ignored; a pinned loss does not "
+     "depend on length, so none is needed. A section with `length_in=` or `loss_length_in=`, "
+     "or without `loss_db=`, is unchanged."),)
 NUMERIC_CHANGES += (
     ("0.48.0", "digitize",
      "`n_out=` resamples with the record's end samples held past its ends, not zeros (#100). "

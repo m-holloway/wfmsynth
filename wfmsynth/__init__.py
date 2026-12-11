@@ -49,6 +49,8 @@ Modules / public API:
                 Signal.switch(): layout() of the segments, the join shape (ramp), splice, mux
   channels      several correlated channels from ONE recipe: Channels({name: chain}, shared=)
                 and the `use(name)` op by which one chain refers to another
+  network       a STATIC branched network with lossy lines, solved by nodal analysis in the
+                frequency domain behind Signal.network(): net's vocabulary plus a `line`
   tolerance     unit-to-unit variation: tol() / corners() written where a number would go,
                 Signal.unit(), unit_dataset(), unit_of()
   trigger       a triggered acquisition behind Signal.trigger(): render long, find an edge,
@@ -146,7 +148,7 @@ _warn_numpy_floor()
 
 from . import (physics, impairments, events, grammar, pam4, grid, instrument, streams, compose,
                measure, sweep, cdr, eye, sparam, stream, simreal, rx, scene, optical, coding, bus,
-               acquire, patterns, quinary, hdf5, capture, net, scenario, stages, iq, domain,
+               acquire, patterns, quinary, hdf5, capture, net, network, scenario, stages, iq, domain,
                tolerance, subchain, joins, sequence, channels, trigger, iqfile,
                rf, baseband, states, recipes, ofdm, swept, segments)
 from .physics import (N, T, Jitter, response_cache, tx_ffe, carrier_symbols, from_symbols, resonant_reflection, de_emphasis_taps,
@@ -222,7 +224,7 @@ __all__ = [
     # `resample` holds the interpolation kernel `physics` and `instrument` share. All three
     # were importable as `ws.<name>` but absent here, so `from wfmsynth import *` missed
     # them. (`opkeys` stays out on purpose: it is the generated parameter table.)
-    "capture", "hdf5", "resample", "net", "scenario", "stages", "iq", "domain", "joins",
+    "capture", "hdf5", "resample", "net", "network", "scenario", "stages", "iq", "domain", "joins",
     "trigger", "rf", "baseband", "recipes", "ofdm", "swept",
     "LAW_KINDS", "FILTER_KINDS",
     "iqfile", "read_iq", "to_sigmf", "to_interleaved",

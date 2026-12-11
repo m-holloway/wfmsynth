@@ -1218,6 +1218,11 @@ def line(freqs, td_ps=None, length_in=None, eps_r=4.0, ps_per_in=None, causal=Tr
         pp = ps_per_in if ps_per_in is not None else ps_per_inch(eps_r)
         td_ps = float(length_in) * pp
     li = loss_length_in if loss_length_in is not None else (length_in if length_in is not None else 0.0)
+    if loss_db is not None and loss_at_ghz is not None and not li:
+        # a PINNED loss does not depend on the length -- the law's shape is scaled to hit
+        # loss_db at loss_at_ghz, and the length cancels -- so a section stated by its delay
+        # alone still carries it. Before 0.51.0 the zero length made it lossless, silently.
+        li = 1.0
     il_db = P.insertion_loss_db(freqs / 1e9, length_in=li, tand=tand, eps_r=eps_r,
                                 skin_k=skin_k, loss_db=loss_db, loss_at_ghz=loss_at_ghz,
                                 trend=trend, trend_floor_db=trend_floor_db)

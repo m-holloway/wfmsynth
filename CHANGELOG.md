@@ -23,6 +23,21 @@ samples is called out explicitly under **Changed output** below.
   holds nothing, a noise role, a nominal on a corner set or a `dist="corner"` part are refused.
   No hold: bit-identical.
 
+- **Added (#117): a static branched network with lossy lines.** `Signal.network(nodes=,
+  elements=, drivers=, probe=)` -- `net`'s vocabulary (`r`, `c`, `l`, one driver) plus a `line`
+  element (`z0_ohm`, `td_ps`/`length_in`, and `sparam.line`'s loss) -- solved by modified nodal
+  analysis at every frequency, with each line written in its travelling waves so the solve is
+  exact at DC and at any loss. Applied as every LTI stage is (linear convolution, ends held), so
+  it takes a lead-in. A matched line is `cascade`'s line and an open or shorted stub at a
+  junction is `cascade`'s `stub` section, both to 1e-13; a lumped description agrees with `net`'s
+  time-domain solve to 3e-6 of p-p (half a sample apart: `net` holds each source sample).
+  Refused by name: a node only capacitors hold, a zero-resistance loop, rails, a second driver,
+  `volts`, a schedule. `wfmsynth.network.transfer` gives the response at any node.
+- **Fixed: `sparam.line` / a `cascade` line stated by `td_ps=` with `loss_db=` at
+  `loss_at_ghz=` ignored the loss.** With no length the loss law's length was zero, so the
+  section was lossless; a pinned loss does not depend on length, so it now applies. Registered
+  in `NUMERIC_CHANGES` (0.51.0, `cascade`).
+
 ## 0.50.0 — 2026-12-04
 
 - **Added (#113): a channel per holder on a shared bus.** `Signal.holders(holds=, channels=,

@@ -549,7 +549,10 @@ solve, and an exact closed-form solution per configuration. `open_drain_line` is
 
 1. **Transmission lines and `sparam` blocks inside a net.** This is the case the lumped tier
    cannot represent AT ALL, rather than represent slowly, so it is the one that earns the
-   frequency-domain solve the issue originally proposed first. The tier order was inverted
+   frequency-domain solve the issue originally proposed first. **Static half DELIVERED (#117,
+   `wfmsynth/network.py`, `Signal.network`):** lossy lines in a branched network that does not
+   switch. Still deferred: the join with a schedule (solve per state, reduce to a Thevenin model
+   at the switched nodes), several sources and rails, Touchstone N-port blocks, coupled lines. The tier order was inverted
    deliberately — see the note below.
 2. **Voltage-dependent (nonlinear) laws**, named with parameters rather than callables so a
    recipe stays JSON-able. Needs the time-stepped tier the issue describes.
