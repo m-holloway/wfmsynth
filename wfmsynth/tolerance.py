@@ -84,6 +84,28 @@ that varies from unit to unit AND from occurrence to occurrence is two factors o
 `gain(by=ws.tol(1, 10))` then `gain(by=ws.tol(1, 2, per="segment"))` -- each with its own
 stated distribution, not a tolerance inside a tolerance.
 
+SELECTED, NOT DRAWN (#118). Many settings are not random across real units at all: at start-up
+a unit tries its options (drive strength, termination, equalizer, threshold) and keeps the one
+with the best figure of merit at its receiver, so the population is "what the rule picks for
+this unit's channel", not every allowed combination. Write the options where the number goes:
+
+    .de_emphasis(db=ws.select([0.0, -3.5, -6.0]))                       # the best eye height
+    .network(..., elements=[{..., "ohm": ws.select([34, 40, 48], keep="within", frac=0.1)}])
+
+Nothing is chosen when the op is added -- the channel it is chosen ON is not built yet -- so the
+op holds the first option as a placeholder and rendering it is refused until
+`sig.calibrated()` renders every combination under the record's own seed (every option sees
+the same noise), measures the named merit (`eye_height` or `eye_width`, never a callable) and
+keeps one: the best, or with `keep="within", frac=` one drawn per unit among those within that
+fraction of the best. Every selection in a record is chosen JOINTLY, by one rule; `group=` ties
+settings that move together to one index. Past `MAX_OPTIONS` combinations it is refused, not
+sampled. The op then holds the chosen number and `_selected` says what it was chosen from, by
+what rule, and every option's merit -- so a reader can tell it was selected, not drawn. A
+replayed recipe chooses nothing. `unit()`, `contrast("unit/*")` and `held()` choose again, on the
+new channel; `unit_dataset` calibrates each unit after drawing (and holding) it, which is the
+physical order. A several-channel record or a Segments acquisition cannot calibrate yet:
+calibrate the Signal first, and a change of channel there is refused rather than kept.
+
 HOLDING A FAMILY FIXED (#119). The ablation that asks which causes a model depends on is the
 same population with one family held and everything else drawn as usual:
 
@@ -126,7 +148,11 @@ NORMAL_SIGMAS = 3.0            # "normal": the tolerance is this many sigma, and
 _TOL_KEYS = frozenset({"nom", "tol_pct", "tol_abs", "dist", "group", "per", "held"})
 _CORNER_KEYS = frozenset({"corners", "pick", "group", "per", "held"})
 NOMINAL = "nominal"                                   # a tolerance held at its stated nominal
-_MARK = ("nom", "tol_pct", "tol_abs", "corners", "trend")   # any of these: a value still to draw
+_MARK = ("nom", "tol_pct", "tol_abs", "corners", "trend", "select")   # a value still to draw
+_SELECT_KEYS = frozenset({"select", "merit", "keep", "frac", "group"})
+MERITS = ("eye_height", "eye_width")                  # named measures, never a callable
+KEEP = ("best", "within")
+MAX_OPTIONS = 256                                     # combinations one calibration renders
 PER = ("unit", "segment")                             # the draw levels a tolerance names
 TRENDS = {"ramp": (("start", "stop"), ("start", "rate_per_s")),
           "step": (("before", "after", "at"), ("before", "after", "at_s"))}
@@ -179,6 +205,60 @@ def corners(values, pick=None, group=None, per="unit"):
         spec["per"] = per
     _check(spec, "corners()")
     return spec
+
+
+def select(options, merit="eye_height", keep="best", frac=None, group=None):
+    """Settings a unit CHOOSES by calibrating on its own channel, rather than draws: the
+    options, the named merit it is chosen by, and the rule.
+
+        ws.select([34, 40, 48])                                # the best eye height
+        ws.select([40, 48, 60, 80], keep="within", frac=0.1)   # any within 10 % of the best
+        ws.select([1, 2, 3], group="drive")                    # chosen TOGETHER with another
+                                                               # "drive" select, by index
+
+    Written where the number goes; nothing is chosen until `Signal.calibrated()` renders every
+    combination on the unit's own channel (or `unit_dataset` does it per unit). See the module
+    docstring. Returns the plain dict a recipe carries, checked."""
+    spec = {"select": list(options), "merit": merit, "keep": keep}
+    if frac is not None:
+        spec["frac"] = frac
+    if group is not None:
+        spec["group"] = group
+    _check(spec, "select()")
+    return spec
+
+
+def _check_select(spec, where):
+    unknown = sorted(k for k in spec if k not in _SELECT_KEYS)
+    if unknown:
+        raise ValueError(f"{where}: a selection does not take {unknown}; it is "
+                         f"{sorted(_SELECT_KEYS)}. A selection is CHOSEN on the unit's channel, "
+                         f"so it has no distribution and no per=.")
+    opts = spec["select"]
+    if not isinstance(opts, (list, tuple)) or not opts:
+        raise ValueError(f"{where}: select takes a non-empty list of options, got {opts!r}")
+    bad = [o for o in opts if not _real(o)]
+    if bad:
+        raise ValueError(f"{where}: options {bad} are not real numbers. A selection chooses a "
+                         f"NUMERIC setting; to choose a kind or a topology, build each and "
+                         f"compare them yourself.")
+    if spec.get("merit", "eye_height") not in MERITS:
+        raise ValueError(f"{where}: merit={spec.get('merit')!r} is one of {list(MERITS)}, the "
+                         f"named measures a calibration can read off the record.")
+    keep = spec.get("keep", "best")
+    if keep not in KEEP:
+        raise ValueError(f"{where}: keep={keep!r} is 'best' (the highest merit) or 'within' "
+                         f"(any option within frac of it, one drawn per unit).")
+    frac = spec.get("frac")
+    if (keep == "within") != (frac is not None):
+        raise ValueError(f"{where}: frac= is how far below the best a kept option may be, and "
+                         f"goes with keep='within' and only with it; got keep={keep!r}, "
+                         f"frac={frac!r}.")
+    if frac is not None and not (_real(frac) and 0 < frac < 1):
+        raise ValueError(f"{where}: frac={frac!r} is a fraction of the best merit, in (0, 1).")
+    group = spec.get("group")
+    if group is not None and (not isinstance(group, str) or not group or "/" in group):
+        raise ValueError(f"{where}: group must be a plain name such as 'drive', got {group!r}")
 
 
 def trend(kind, **params):
@@ -256,6 +336,8 @@ def _check(spec, where):
     """Refuse a toleranced value that cannot be drawn honestly. `where` names it in the message."""
     if "trend" in spec:
         return _check_trend(spec, where)
+    if "select" in spec:
+        return _check_select(spec, where)
     if spec.get("per", "unit") not in PER:
         raise ValueError(f"{where}: per={spec['per']!r} is one of {list(PER)}: drawn once per "
                          f"unit (the default), or again for every occurrence of a ws.Segments.")
@@ -425,7 +507,7 @@ def _find(v, path, out, where):
         for k, c in v.items():
             if k == "from" and isinstance(c, dict):
                 continue      # ANOTHER record, pinned as rendered: its unit is its own
-            if k in ("_unit", "_segment") and path:
+            if k in ("_unit", "_segment", "_select", "_selected") and path:
                 raise ValueError(
                     f"{where}: a nested chain at {'.'.join(map(str, path))!r} arrives with its "
                     f"own resolved tolerances, drawn under its own seed, which this record's "
@@ -479,6 +561,7 @@ def resolve(i, params, seed, pre=""):
         return params
     unit = dict(params.get("_unit", {}))
     seg = dict(params.get("_segment", {}))
+    sel = dict(params.get("_select", {}))
     for path in paths:
         if any(isinstance(k, str) and ("." in k or k.isdigit()) for k in path):
             raise ValueError(
@@ -493,6 +576,12 @@ def resolve(i, params, seed, pre=""):
                 f"{'ramp' if 'trend' in spec else 'tolerance'} gives a fraction of one, which "
                 f"would be recorded and then truncated. Name the values it can take: "
                 f"ws.corners({{'lo': ..., 'hi': ...}}).")
+        if "select" in spec:
+            # chosen on the unit's own channel, which does not exist until the chain does:
+            # the op holds the first option as a placeholder, refused if rendered as it is
+            sel[name] = spec
+            params = _set(params, path, spec["select"][0])
+            continue
         if per_segment(spec):
             seg[name] = spec
             params = _set(params, path, placeholder(spec))
@@ -502,6 +591,8 @@ def resolve(i, params, seed, pre=""):
     out = {**params, "_unit": unit} if unit else dict(params)
     if seg:
         out["_segment"] = seg
+    if sel:
+        out["_select"] = sel
     return out
 
 
@@ -535,6 +626,151 @@ def refuse_per_segment(ops, who="this record"):
                 f"unit-to-unit part is ws.tol(...) without per=).")
 
 
+def refuse_pending_select(ops, who="this record"):
+    """Refuse a chain holding a selection not yet made: its op holds the first option as a
+    placeholder, which is not what any calibrated unit would run."""
+    for i, op in enumerate(ops):
+        for name in op.get("_select", {}):
+            raise ValueError(
+                f"{op.get('op')} (op {i}): {name} is ws.select(...) -- options a unit CHOOSES by "
+                f"calibrating on its own channel -- and nothing has chosen yet, so {who} would "
+                f"render the first option as if it had been. Call sig.calibrated() (unit_dataset "
+                f"does it for each unit); a several-channel record or a Segments acquisition "
+                f"cannot calibrate yet, so calibrate the Signal first.")
+
+
+def _select_spec(entry):
+    """The stated selection, without what a calibration wrote beside it."""
+    return {k: v for k, v in entry.items() if k in _SELECT_KEYS}
+
+
+def pending(ops):
+    """True when an op list holds a selection not yet made."""
+    return any(op.get("_select") for op in ops)
+
+
+def _levels(ops):
+    car = next((o for o in ops if o.get("op") == "carrier"), None)
+    kind = str(car.get("kind", "")) if car else ""
+    if kind == "nrz":
+        return 2
+    if kind.startswith("pam") and kind[3:].isdigit():
+        return int(kind[3:])
+    raise ValueError(f"calibrated(): an eye merit needs the number of levels, read from the "
+                     f"carrier's kind (nrz, pamN); this chain's is {kind or 'absent'!r}.")
+
+
+def _merit(name, x, grid, levels):
+    from . import measure as M
+    if getattr(grid, "samples_per_ui", None) is None:
+        raise ValueError(f"calibrated(): {name} is measured per unit interval, and this record's "
+                         f"grid states no symbol rate. Build it on Grid(fs=..., baud=..., n=...).")
+    if name == "eye_height":
+        return float(M.eye_height(x, grid, levels=levels))
+    return float(M.eye_width(x, grid, levels=levels))
+
+
+def calibrate(sig):
+    """`Signal.calibrated()`: every selection in the record made, jointly, on this unit's
+    own channel. See the module docstring."""
+    ops = [dict(o) for o in sig.ops]
+    for op in ops:                                         # a recalibration: choose again
+        if op.get("_selected"):
+            op["_select"] = {**op.get("_select", {}),
+                             **{n: _select_spec(e) for n, e in op.pop("_selected").items()}}
+    entries = [(i, name, spec) for i, op in enumerate(ops)
+               for name, spec in op.get("_select", {}).items()]
+    if not entries:
+        raise ValueError("calibrated(): this record has no ws.select(...), so there is nothing "
+                         "to choose.")
+    rules = {(e[2].get("merit", "eye_height"), e[2].get("keep", "best"), e[2].get("frac"))
+             for e in entries}
+    if len(rules) > 1:
+        raise ValueError(f"calibrated(): one calibration chooses every setting of a unit "
+                         f"together, by one rule, and these selections state {len(rules)}: "
+                         f"{sorted(rules, key=str)}. State the same merit, keep and frac on each.")
+    merit, keep, frac = rules.pop()
+    axes = {}                                              # one axis per group, or per setting
+    for i, name, spec in entries:
+        key = spec.get("group") or f"{i}/{name}"
+        axes.setdefault(key, []).append((i, name, spec))
+    for key, members in axes.items():
+        lens = {len(m[2]["select"]) for m in members}
+        if len(lens) > 1:
+            raise ValueError(f"calibrated(): the selections grouped {key!r} have {sorted(lens)} "
+                             f"options; a group is chosen by ONE index, so give each the same "
+                             f"number.")
+    sizes = [len(m[0][2]["select"]) for m in axes.values()]
+    total = int(np.prod(sizes))
+    if total > MAX_OPTIONS:
+        raise ValueError(f"calibrated(): {' x '.join(map(str, sizes))} = {total} combinations, "
+                         f"over {MAX_OPTIONS}. Each is a render of the unit; group settings that "
+                         f"move together, or narrow the options. They are not sampled: a "
+                         f"sample would be a different rule from the one stated.")
+    levels = _levels(ops)
+    combos = list(itertools.product(*[range(n) for n in sizes]))
+
+    def with_choice(combo):
+        new = [dict(o) for o in ops]
+        for (key, members), j in zip(axes.items(), combo):
+            for i, name, spec in members:
+                new[i] = _set(new[i], _split(name), spec["select"][j])
+        for o in new:
+            o.pop("_select", None)
+        return new
+
+    merits = []
+    for combo in combos:
+        cand = dataclasses.replace(sig, ops=with_choice(combo))
+        x = cand.waveform()
+        merits.append(_merit(merit, x, cand.stored_grid(x), levels))
+    m = np.asarray(merits)
+    if not np.any(np.isfinite(m)):
+        raise ValueError(f"calibrated(): no option opens the eye ({merit} is undefined for every "
+                         f"one), so there is nothing to choose between.")
+    best = float(np.nanmax(np.where(np.isfinite(m), m, -np.inf)))
+    if keep == "best":
+        pick = int(np.flatnonzero(m == best)[0])
+        kept = [pick]
+    else:
+        kept = [int(k) for k in np.flatnonzero(np.isfinite(m) & (m >= best - frac * abs(best)))]
+        seeds = {e["seed"] for o in ops for e in o.get("_unit", {}).values()}
+        seed = seeds.pop() if len(seeds) == 1 else int(sig.seed)
+        pick = kept[min(int(_u(seed, "select") * len(kept)), len(kept) - 1)]
+    new = with_choice(combos[pick])
+    names = list(axes)
+    for (key, members), j in zip(axes.items(), combos[pick]):
+        for i, name, spec in members:
+            new[i] = {**new[i], "_selected": {**new[i].get("_selected", {}), name: {
+                **spec, "index": j, "merit_value": float(m[pick]), "best": best,
+                "kept": len(kept), "axes": names, "merits": [float(v) for v in m]}}}
+    return dataclasses.replace(sig, ops=new)
+
+
+def unselect(ops):
+    """An op list with every selection already made put back as not yet made -- for a record
+    whose channel changed where it cannot calibrate again itself (`Channels`, `Segments`), so
+    rendering it says so instead of keeping a choice made on another channel."""
+    out = []
+    for op in ops:
+        made = op.get("_selected")
+        if made:
+            op = {k: v for k, v in op.items() if k != "_selected"}
+            op["_select"] = {**op.get("_select", {}),
+                             **{n: _select_spec(e) for n, e in made.items()}}
+        out.append(op)
+    return out
+
+
+def recalibrated(sig):
+    """`sig` itself, or -- when it holds a selection already made -- the same record with that
+    selection made again: a different unit, or a held family, is a different channel to
+    calibrate on."""
+    if any(op.get("_selected") for op in sig.ops):
+        return calibrate(sig)
+    return sig
+
+
 def segment_entries(ops, pre=""):
     """``(op index, parameter, spec, location, role)`` for every per-occurrence value in an op
     list. `location` names the parameter (`vary/2/by`, `trend/1/by`); `role` is the
@@ -559,12 +795,15 @@ def stated(ops):
     the unit. An op with no toleranced value comes back as a plain copy."""
     out = []
     for op in ops:
-        new = {k: v for k, v in op.items() if k not in ("_unit", "_segment")}
+        new = {k: v for k, v in op.items()
+               if k not in ("_unit", "_segment", "_select", "_selected")}
         for name, entry in op.get("_unit", {}).items():
             spec = {k: v for k, v in entry.items() if k not in ("seed", "corner")}
             new = _set(new, _split(name), spec)
         for name, spec in op.get("_segment", {}).items():
             new = _set(new, _split(name), spec)
+        for name, spec in {**op.get("_select", {}), **op.get("_selected", {})}.items():
+            new = _set(new, _split(name), _select_spec(spec))
         out.append(new)
     return out
 
@@ -671,7 +910,7 @@ def _redraw(sig, seed_of, where):
         raise ValueError(f"{where}: no unit role {unknown} in this record. It has: {known} "
                          f"(or '{ANY}' for all of them).")
     _refuse_held(sig.ops, seed_of, where)
-    return dataclasses.replace(sig, ops=redraw_ops(sig.ops, seed_of))
+    return recalibrated(dataclasses.replace(sig, ops=redraw_ops(sig.ops, seed_of)))
 
 
 def _refuse_held(ops, seed_of, where, pre=""):
@@ -830,6 +1069,8 @@ def unit_dataset(build, n_units, n_captures, seed=0, hold=None):
         s = build(rng).unit(int(useeds[j // n_captures]))        # a Signal or a Channels
         if hold:
             s = s.held(hold)
+        if hasattr(s, "calibrated") and pending(s.ops):
+            s = s.calibrated()           # the unit is drawn, then held, then it calibrates
         h = s.sha256()
         if h in seen:
             raise ValueError(
@@ -843,5 +1084,5 @@ def unit_dataset(build, n_units, n_captures, seed=0, hold=None):
     return dataset(one, n_units * n_captures, seed)
 
 
-__all__ = ["tol", "corners", "trend", "quantile", "hold_chains", "held_roles", "NOMINAL", "resolve", "resolve_ops", "roles", "resolved",
+__all__ = ["tol", "corners", "select", "calibrate", "MERITS", "trend", "quantile", "hold_chains", "held_roles", "NOMINAL", "resolve", "resolve_ops", "roles", "resolved",
            "unit_of", "as_unit", "redrawn", "unit_dataset", "DISTS", "NORMAL_SIGMAS", "ANY"]

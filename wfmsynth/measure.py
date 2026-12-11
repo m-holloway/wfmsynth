@@ -126,6 +126,40 @@ def eye_height(x, grid, levels, defn="contour", n_phases=32):
                for ph in np.linspace(0, spb, n_phases, endpoint=False))
 
 
+def eye_width(x, grid, levels=2):
+    """Measured eye width, in UI, at the decision threshold: the widest stretch of the unit
+    interval that no threshold crossing falls in.
+
+    Every crossing of the midpoint between the two clustered levels is located by linear
+    interpolation and folded onto one UI; the eye is the largest gap between consecutive folded
+    crossings, around the circle. So it is one UI less the crossings' peak-to-peak spread --
+    data-dependent jitter, random jitter, duty-cycle distortion -- with nothing statistical in
+    it: a record whose crossings sit at +/-J around their centres has width 1 - 2J/UI exactly.
+
+    Two levels only. A PAM eye has a width per sub-eye, and which crossings belong to which
+    is a choice not made here; it is refused rather than answered for one of them."""
+    voltage(x, "eye_width")
+    if levels != 2:
+        raise ValueError(f"eye_width: defined here for two levels, got levels={levels}. A PAM "
+                         f"eye has a width per sub-eye; measure eye_height, or slice one "
+                         f"sub-eye's transitions yourself.")
+    x = np.asarray(x, float)
+    spb = grid.samples_per_ui
+    _, lab = _cluster_levels(x, 2)
+    # each level is its cluster's MEDIAN, not its mean: the samples on an edge pull a mean
+    # toward the other level by however many of them the pattern has, and that tilts the
+    # threshold and so the rising crossings against the falling ones
+    th = 0.5 * (float(np.median(x[lab == 0])) + float(np.median(x[lab == 1])))
+    d = x - th
+    k = np.flatnonzero((d[:-1] < 0) != (d[1:] < 0))
+    if len(k) < 2:
+        return 0.0 if len(k) else 1.0
+    t = k + d[k] / (d[k] - d[k + 1])                     # crossing instants, in samples
+    ph = np.sort(np.mod(t / spb, 1.0))
+    gaps = np.diff(np.r_[ph, ph[0] + 1.0])
+    return float(gaps.max())
+
+
 def best_phase(x, grid, levels, defn="contour", n_phases=32):
     """The sampling phase (in samples, within one UI) that maximizes the eye opening.
 

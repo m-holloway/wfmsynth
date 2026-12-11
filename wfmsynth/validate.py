@@ -6038,6 +6038,23 @@ check("a matched lossy line, and an open stub at a junction, are cascade's to ro
       _nw_e1 < 1e-13 and _nw_e2 < 1e-13,
       f"|2H - S21| line {_nw_e1:.1e}, stub {_nw_e2:.1e} (a matched source halves the launch)")
 
+print("== a setting a unit chooses on its own channel: the matched termination wins (#118) ==")
+_sel_els = [{"id": "rs", "kind": "r", "a": "s", "b": "s2",
+             "ohm": _ws119.select([10.0, 25.0, 40.0, 60.0, 90.0])},
+            {"id": "t", "kind": "line", "a": "s2", "b": "l", "z0_ohm": 50.0, "td_ps": 300.0},
+            {"id": "rl", "kind": "r", "a": "l", "b": "gnd", "ohm": 10e3}]
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", RuntimeWarning)
+    _sel = (Signal(seed=1, grid=Grid(fs=64e9, baud=16e9, n=8192))
+            .carrier("nrz", n_ui=2048, tr_frac=0.3)
+            .network(nodes=["s", "s2", "l"], elements=_sel_els,
+                     drivers=[{"id": "d", "node": "s", "ohm": 10.0}], probe="l")).calibrated()
+_sel_e = _sel.ops[1]["_selected"]["elements.0.ohm"]
+check("a 10-ohm driver series-terminates its 50-ohm line by choosing 40 ohms",
+      _sel.ops[1]["elements"][0]["ohm"] == 40.0,
+      f"eye height per option {[round(v, 3) for v in _sel_e['merits']]} for "
+      f"{_sel_e['select']} ohm")
+
 print()
 if fails:
     print(f"VALIDATION FAILED: {len(fails)} checks -> {fails}")

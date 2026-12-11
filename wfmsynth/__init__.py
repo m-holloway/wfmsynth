@@ -172,9 +172,9 @@ from .instrument import (interleave_adc, shaped_noise_floor, clip_adc, quantize_
                          store_record, quantisation_floor_db_per_hz,
                          sinad_noise_rms, converter_noise_rms)
 from .compose import Signal, dataset, op_params, rederive_anchor, canonicalize, op_kind
-from .measure import (eye_height, best_phase, attributes, align_symbols, ground_truth,
+from .measure import (eye_height, eye_width, best_phase, attributes, align_symbols, ground_truth,
                       pattern_period)
-from .tolerance import tol, corners, trend, unit_dataset, unit_of
+from .tolerance import tol, corners, select, trend, unit_dataset, unit_of
 from .channels import Channels
 from .segments import Segments, segment_params
 from .iqfile import read_iq, to_sigmf, to_interleaved
@@ -269,9 +269,9 @@ __all__ = [
     "scope_bandwidth", "probe_loading", "timebase_jitter", "store_record",
     "sinad_noise_rms", "converter_noise_rms",
     "quantisation_floor_db_per_hz",
-    "tol", "corners", "trend", "unit_dataset", "unit_of", "tolerance", "subchain", "sequence",
+    "tol", "corners", "select", "trend", "unit_dataset", "unit_of", "tolerance", "subchain", "sequence",
     "Channels", "channels", "states", "Segments", "segments", "segment_params",
     "Signal", "dataset", "op_params", "rederive_anchor", "canonicalize", "op_kind",
-    "eye_height", "best_phase", "attributes", "align_symbols", "ground_truth", "pattern_period",
+    "eye_height", "eye_width", "best_phase", "attributes", "align_symbols", "ground_truth", "pattern_period",
     "hold_constant", "realized_table", "solve_monotonic", "__version__",
 ]

@@ -329,8 +329,8 @@ class Channels:
         `Signal.held`. Names are as `roles()` prints them: `<chain>/unit/...` for a chain's own
         part, `unit/<group>` for one several chains share."""
         new = copy.copy(self)
-        new.chains = TOL.hold_chains(self.chains, hold, "Channels.held()",
-                                     prefix=lambda name: name + "/")
+        new.chains = {k: TOL.unselect(v) for k, v in TOL.hold_chains(
+            self.chains, hold, "Channels.held()", prefix=lambda name: name + "/").items()}
         return new
 
     def _unit_roles(self):

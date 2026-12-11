@@ -438,7 +438,8 @@ class Segments:
         arrival, occurrence draw and noise sample is the one it has. A per-occurrence draw is
         not a unit part; hold a trend with `without()`."""
         new = copy.copy(self)
-        new.chains = TOL.hold_chains(self.chains, hold, "Segments.held()")
+        new.chains = {k: TOL.unselect(v)
+                      for k, v in TOL.hold_chains(self.chains, hold, "Segments.held()").items()}
         return new
 
     def _unit_roles(self):
