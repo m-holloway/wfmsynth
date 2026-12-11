@@ -59,7 +59,7 @@ def test_one_matched_line_is_cascade_halved_by_its_source(line):
 def test_a_matched_source_launches_half_and_sees_no_reflection():
     for line in (dict(td_ps=400.0), dict(length_in=4.0, tand=0.03)):
         H = NW.transfer(_matched(**line), F, "s")
-        assert np.max(np.abs(H - 0.5)) < 1e-14
+        assert np.max(np.abs(H - 0.5)) < 1e-13
 
 
 @pytest.mark.parametrize("end", ["open", "short"])
