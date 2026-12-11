@@ -83,6 +83,7 @@ OP_KEYS = {
     "modulate": frozenset({"amp", "amp1", "amp2", "band_hi_hz", "band_limit_tr", "band_lo_hz", "causal", "cycles", "decay", "depth", "dev_hz", "dev_rad", "df", "duty", "f0_hz", "f1_hz", "f2_hz", "f_hz", "fc_hz", "fn", "jitter", "kind", "level", "message", "method", "n", "n_ui", "offset", "pattern", "phase1_rad", "phase2_rad", "phase_rad", "pink_frac", "rms", "seed", "suppressed", "symmetry", "t_start_frac", "t_start_s", "t_step_frac", "t_step_s", "tau_frac", "tau_s", "tr_frac", "tr_s", "v_hi", "v_lo", "width_frac", "width_s"}),
     "multipair": frozenset({"echo_db", "echo_f_hp_hz", "echo_td_ps", "fext_db", "levels", "local_seed", "n_ui", "next_db", "next_td_ps", "pattern", "remote_seed", "tr_frac"}),
     "net": frozenset({"agents", "drivers", "elements", "follow", "holds", "nodes", "on_when", "probe", "rails", "rest", "schedule"}),
+    "network": frozenset({"drivers", "elements", "method", "nodes", "probe", "rails", "schedule"}),
     "nonlinearity": frozenset({"a_base", "compression", "level_noise", "rise_fall_ratio"}),
     "ofdm": frozenset({"active", "amp", "bits", "constellation", "cp", "n", "n_fft", "n_symbols", "name", "pilots", "prbs", "prbs_phase", "prbs_seed", "scs_hz", "source", "window"}),
     "offset": frozenset({"by"}),

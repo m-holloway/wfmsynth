@@ -597,6 +597,36 @@ settle, and it has its own section below. A distributed transmission line, S-par
 inside a net, sub-nets, voltage-dependent laws and event emission are deferred — see
 `BACKLOG.md` for the order.
 
+## A branched network with lossy lines (#117)
+
+A probe on a multi-drop or branched board sees every segment's loss, every termination's and
+every stub's reflection, and every node's capacitance. `cascade` has no junction and `net`'s
+lines are lumped ladders; `network` is a STATIC network in `net`'s vocabulary plus a `line`,
+solved by nodal analysis at every frequency and applied like any LTI channel:
+
+```python
+els = [{"id": "t0", "kind": "line", "a": "tx", "b": "j", "z0_ohm": 50.0, "length_in": 3.0},
+       {"id": "ta", "kind": "line", "a": "j", "b": "a", "z0_ohm": 50.0, "length_in": 1.5},
+       {"id": "tb", "kind": "line", "a": "j", "b": "b", "z0_ohm": 50.0, "length_in": 0.4},
+       {"id": "ra", "kind": "r", "a": "a", "b": "gnd", "ohm": 50.0},
+       {"id": "cb", "kind": "c", "a": "b", "b": "gnd", "farad": 2e-12},
+       {"id": "rb", "kind": "r", "a": "b", "b": "gnd", "ohm": 10e3}]
+board = dict(nodes=["tx", "j", "a", "b"], elements=els,
+             drivers=[{"id": "tx", "node": "tx", "ohm": 50.0}])
+at_a = Signal(seed=1, grid=g).carrier("nrz", n_ui=4096).network(**board, probe="a")
+```
+
+A line takes `z0_ohm`, `td_ps` or `length_in`, and `sparam.line`'s loss (`tand`, `eps_r`,
+`skin_k`, or `loss_db` at `loss_at_ghz`, or a fitted `trend`); its propagation IS that section's,
+so one matched line is `cascade` to round-off and an open stub at a junction is `cascade`'s
+`stub` section. `b="gnd"` is a shorted stub. Probes at several nodes are a `ws.Channels`, one
+`network` op per probe, or `wfmsynth.network.transfer(board, freqs, probe)` directly.
+
+Refused by name: a node only capacitors hold (its DC level is undefined), a loop with no DC
+resistance, `rails`, a second driver, `volts`, and a `schedule` -- the op is linear in the one
+arriving waveform, which is what lets it take a lead-in. A fixed level is an `offset()` after
+it; a network that switches is `net`.
+
 ## Scenario layer: who held the net when (holds, agents, labels)
 
 A schedule of `{"t_s", "id", "state"}` is the right interface for a solver and the wrong one to

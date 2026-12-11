@@ -6017,6 +6017,27 @@ check("a held family is its nominal in every unit, and every other part draws wh
       f"termination {sorted(set(_h_r))} across 8 units (was 8 values); c_load_f identical in "
       f"all {len(_h_r1)} records")
 
+print("== a branched network with lossy lines: the nodal solve is cascade's lines (#117) ==")
+from wfmsynth import network as _NW117, sparam as _SP117
+_nw_f = np.fft.rfftfreq(8192, 1.0 / 64e9)
+_nw_drv = [{"id": "d", "node": "s", "ohm": 50.0}]
+_nw_line = {"length_in": 3.0, "tand": 0.02, "eps_r": 4.0}
+_nw_m = _NW117.transfer(dict(nodes=["s", "l"], drivers=_nw_drv, elements=[
+    {"id": "t", "kind": "line", "a": "s", "b": "l", "z0_ohm": 50.0, **_nw_line},
+    {"id": "r", "kind": "r", "a": "l", "b": "gnd", "ohm": 50.0}]), _nw_f, "l")
+_nw_e1 = float(np.max(np.abs(2 * _nw_m - _SP117.cascade([{"line": _nw_line}], _nw_f).s21)))
+_nw_s = _NW117.transfer(dict(nodes=["s", "j", "e", "l"], drivers=_nw_drv, elements=[
+    {"id": "t1", "kind": "line", "a": "s", "b": "j", "z0_ohm": 50.0, "td_ps": 200.0},
+    {"id": "st", "kind": "line", "a": "j", "b": "e", "z0_ohm": 40.0, "td_ps": 60.0},
+    {"id": "t2", "kind": "line", "a": "j", "b": "l", "z0_ohm": 50.0, "td_ps": 300.0},
+    {"id": "r", "kind": "r", "a": "l", "b": "gnd", "ohm": 50.0}]), _nw_f, "l")
+_nw_e2 = float(np.max(np.abs(2 * _nw_s - _SP117.cascade(
+    [{"line": {"td_ps": 200.0}}, {"stub": {"td_ps": 60.0, "z0": 40.0, "end": "open"}},
+     {"line": {"td_ps": 300.0}}], _nw_f).s21)))
+check("a matched lossy line, and an open stub at a junction, are cascade's to round-off",
+      _nw_e1 < 1e-13 and _nw_e2 < 1e-13,
+      f"|2H - S21| line {_nw_e1:.1e}, stub {_nw_e2:.1e} (a matched source halves the launch)")
+
 print()
 if fails:
     print(f"VALIDATION FAILED: {len(fails)} checks -> {fails}")

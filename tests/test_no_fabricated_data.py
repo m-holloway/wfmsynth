@@ -65,6 +65,18 @@ STAGES = {
     "cascade": dict(path=[{"line": {"length_in": 3.0}}, {"disc": {"gamma": 0.06}},
                           {"line": {"length_in": 3.0}}]),
     "sparam": dict(freqs=_SP_FREQS, s21=_SP_S21),
+    # #117: a branched network -- a line to a junction, a stub, a load -- is LTI by construction
+    "network": dict(nodes=["s", "j", "a", "b"],
+                    drivers=[{"id": "d", "node": "s", "ohm": 50.0}],
+                    elements=[{"id": "t0", "kind": "line", "a": "s", "b": "j", "z0_ohm": 50.0,
+                               "length_in": 2.0},
+                              {"id": "t1", "kind": "line", "a": "j", "b": "a", "z0_ohm": 50.0,
+                               "td_ps": 120.0},
+                              {"id": "t2", "kind": "line", "a": "j", "b": "b", "z0_ohm": 45.0,
+                               "td_ps": 40.0},
+                              {"id": "ra", "kind": "r", "a": "a", "b": "gnd", "ohm": 50.0},
+                              {"id": "rb", "kind": "r", "a": "b", "b": "gnd", "ohm": 1e3}],
+                    probe="a"),
     "intra_pair_skew": dict(skew_ps=3.0, gain_imbalance=0.02),
     "filter": dict(kind="cheby1", f_hz=20e9, order=3, ripple_db=1.0),
     "delay": dict(by=23.4e-12),                          # a constant, fractional delay

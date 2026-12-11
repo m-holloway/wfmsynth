@@ -497,6 +497,10 @@ def test_the_knob_sweep_covers_every_op_the_composer_can_execute():
                # tests/test_net.py, which moves a resistance, a capacitance and a schedule time
                # and checks each one moves the solved waveform.
                "net",
+               # `network` is the same nested description with a `line`; tests/test_network.py
+               # moves a line's z0, its length and loss, a resistance, the driver's resistance
+               # and the probe, and checks each moves the samples and the recipe's digest.
+               "network",
                # `holders` takes a hold list and a channel per holder, nested the same way;
                # tests/test_holders.py moves the idle level, its time constant, a hold time and a
                # channel's parameter, and checks each moves the samples and the recipe.
