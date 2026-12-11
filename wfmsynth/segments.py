@@ -433,6 +433,14 @@ class Segments:
         return Grid(fs=fs, baud=self.grid.baud, n=n, domain=dom, fc_hz=fc)
 
     # ------------------------------------------------------------ roles and siblings
+    def held(self, hold):
+        """The same acquisition with the named unit parts fixed, as `Signal.held`: every
+        arrival, occurrence draw and noise sample is the one it has. A per-occurrence draw is
+        not a unit part; hold a trend with `without()`."""
+        new = copy.copy(self)
+        new.chains = TOL.hold_chains(self.chains, hold, "Segments.held()")
+        return new
+
     def _unit_roles(self):
         out = []
         for name, ops in self.chains.items():
@@ -486,6 +494,8 @@ class Segments:
         if seed_of:
             if not units:
                 self.unit(0)                              # the refusal: nothing is toleranced
+            for ops in self.chains.values():
+                TOL._refuse_held(ops, seed_of, "Segments.contrast")
             rec = copy.copy(self)
             rec.chains = {name: TOL.redraw_ops(ops, seed_of)
                           for name, ops in self.chains.items()}

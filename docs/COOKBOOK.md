@@ -1149,6 +1149,18 @@ takes `ws.corners({"few": 2, "many": 6})`, which keeps its type. Parameters that
 `group="name"` take one draw, across the chains of a `Channels` record too: the same board, the
 same process corner.
 
+**An ablation by cause family** is the same population with one family held (#119):
+
+```python
+arm = ws.unit_dataset(lambda rng: board(int(rng.integers(1 << 30))), 6, 4, seed=1,
+                      hold={"unit/1/r_source": "nominal"})       # every other part as before
+s.held({"unit/1/*": 7})                    # a seed: one fixed draw, the same for every unit
+```
+
+A hold is `"nominal"`, a corner's name, or a seed; names are roles as `roles()` prints them, or
+patterns over them. The recipe says what was held, `unit_of` still reads the unit, and a name
+that holds nothing is refused. Every part not held is exactly what it is without the hold.
+
 ## Many occurrences of a rare event: Segments
 `trigger(n_segments=)` cuts its windows from one long render, which suits a process that runs
 all the time. A surge, a power-on or a relay closing happens now and then, with dead time
