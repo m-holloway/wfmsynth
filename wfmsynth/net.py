@@ -129,6 +129,26 @@ worst case there is, where nothing damps the accumulation. It buys exactness at 
 and it is identical in all three damping regimes. A net with no inductors does not take this
 path at all and renders bit for bit as before.
 
+WHICH INSTANT A SAMPLE IS, AND HOW THAT LINES UP WITH THE OTHER OPS
+-------------------------------------------------------------------
+Sample k of a solve is the node voltage at the END of step k, time ``(k + 1) * dt``, with
+the source and every switch held across that step -- a zero-order hold read at its far edge.
+Both paths do this, so they agree with each other: the closed form for a constant interval,
+and the per-sample recurrence for a driver whose level is a waveform. A source that steps at
+sample k first moves the node AT sample k. It is `physics.open_drain_line`'s convention, and it
+is why ``v[0]`` is one step past `v0` rather than `v0` itself (see `solve`).
+
+The frequency-domain ops -- `network`, `lossy`, `cascade`, `sparam`, `filter` -- treat the
+record as band-limited samples, so sample k is the signal AT ``k * dt``. One circuit rendered
+both ways therefore comes out HALF A SAMPLE APART, with `net` the earlier: on a lumped RLC
+through `net` and through `network`, the two agree to 3e-6 of peak-to-peak once `network` is
+read half a sample later, and differ by 2.5e-3 read at the same index (1 ns edges at 100 GS/s;
+`tests/test_network.py`). That is 5 ps at 100 GS/s and 0.5 ns at 1 GS/s. It moves no label:
+`scenario.hold_windows` and every schedule are in absolute seconds, not read off the output.
+It matters only when this solve's output is compared at sub-sample precision with an op that
+reads samples the other way, or when a delay through the net is measured to a fraction of a
+sample. Then shift one of them by half a sample. (#122)
+
 WHAT THIS TIER DOES NOT DO, stated so nobody infers it
 -------------------------------------------------------
 Transmission lines and S-parameter blocks inside a net, sub-nets, voltage-dependent
